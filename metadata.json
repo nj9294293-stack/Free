@@ -1,0 +1,6 @@
+{
+  "name": "EMI Ledger",
+  "description": "Offline-first Loan & EMI Tracker with monthly payment summaries, installment progress tracking, INR formatting, and JSON/CSV backup.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

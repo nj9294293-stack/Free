@@ -1,0 +1,101 @@
+<resources>
+    <string name="app_name">EMI Ledger</string>
+    <string name="app_subtitle">Offline Loan &amp; EMI Tracker</string>
+
+    <!-- Summary Banner -->
+    <string name="summary_remaining_this_month">Remaining Payable</string>
+    <string name="summary_all_settled">All EMIs Paid for %1$s</string>
+    <string name="summary_pending_label">Pending</string>
+    <string name="summary_paid_label">Paid</string>
+    <string name="summary_active_label">Active</string>
+    <string name="summary_paid_this_month_format">Paid this month: %1$s of %2$s</string>
+
+    <!-- Filters -->
+    <string name="filter_all">All</string>
+    <string name="filter_pending">Pending This Month</string>
+    <string name="filter_paid">Paid This Month</string>
+    <string name="filter_completed">Completed</string>
+
+    <!-- Loan Card -->
+    <string name="due_day_format">Due on %1$s of every month</string>
+    <string name="installment_progress_format">%1$d / %2$d EMIs Paid</string>
+    <string name="installments_left_format">%1$d EMIs left</string>
+    <string name="installment_single_left">1 EMI left</string>
+    <string name="loan_completed_label">Completed</string>
+    <string name="status_pending">Pending</string>
+    <string name="status_paid">Paid</string>
+    <string name="status_completed">Completed</string>
+    <string name="paid_total_label">Paid Estimate</string>
+    <string name="remaining_balance_label">Remaining Balance</string>
+    <string name="total_payable_label">Total Value</string>
+    <string name="action_mark_paid">Mark Paid</string>
+    <string name="action_undo_paid">Undo / Mark Pending</string>
+    <string name="action_edit">Edit</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_add_loan">Add Loan</string>
+    <string name="cd_loan_options">Loan options</string>
+    <string name="cd_backup_restore">Backup and restore data</string>
+    <string name="cd_empty_illustration">No loans tracked illustration</string>
+
+    <!-- Add / Edit Form -->
+    <string name="form_title_add">Add New Loan</string>
+    <string name="form_title_edit">Edit Loan</string>
+    <string name="form_loan_name_label">Loan Name *</string>
+    <string name="form_loan_name_placeholder">e.g., Home Loan, Car Loan, Bike EMI</string>
+    <string name="form_emi_amount_label">Monthly EMI Amount (₹) *</string>
+    <string name="form_due_day_label">Due Day of Month (1–31) *</string>
+    <string name="form_total_installments_label">Total Installments (Months) *</string>
+    <string name="form_paid_installments_label">Already Paid Installments</string>
+    <string name="form_start_date_label">Start Date (Optional)</string>
+    <string name="form_start_date_placeholder">e.g., Jan 2026</string>
+    <string name="form_notes_label">Notes (Optional)</string>
+    <string name="form_notes_placeholder">Bank name, auto-debit account, or remarks</string>
+    <string name="form_save">Save Loan</string>
+    <string name="form_update">Update Loan</string>
+    <string name="form_cancel">Cancel</string>
+    <string name="form_delete_loan">Delete Loan</string>
+    <string name="form_preview_total_format">Total repayment: %1$s  •  Remaining: %2$s</string>
+
+    <!-- Validation Errors -->
+    <string name="error_name_required">Enter a loan name</string>
+    <string name="error_emi_invalid">Enter a valid EMI amount greater than 0</string>
+    <string name="error_due_day_invalid">Enter a day between 1 and 31</string>
+    <string name="error_total_installments_invalid">Enter at least 1 installment</string>
+    <string name="error_paid_installments_invalid">Must be between 0 and total installments</string>
+
+    <!-- Dialogs & Snackbars -->
+    <string name="delete_dialog_title">Delete this loan?</string>
+    <string name="delete_dialog_message">“%1$s” and its installment progress will be permanently removed from this device.</string>
+    <string name="snackbar_marked_paid">Marked “%1$s” paid for %2$s</string>
+    <string name="snackbar_marked_pending">Reverted “%1$s” to pending</string>
+    <string name="snackbar_undo">Undo</string>
+    <string name="snackbar_loan_saved">Loan saved</string>
+    <string name="snackbar_loan_updated">Loan updated</string>
+    <string name="snackbar_loan_deleted">Loan deleted</string>
+
+    <!-- Backup & Restore -->
+    <string name="backup_title">Backup &amp; Restore</string>
+    <string name="backup_subtitle">All data stays offline on your device. Export anytime for safekeeping.</string>
+    <string name="backup_export_json">Export JSON Backup</string>
+    <string name="backup_export_json_desc">Complete lossless backup for restoring later</string>
+    <string name="backup_export_csv">Export CSV Spreadsheet</string>
+    <string name="backup_export_csv_desc">Open in Excel, Google Sheets, or Numbers</string>
+    <string name="backup_import_title">Import from Backup</string>
+    <string name="backup_import_desc">Restore loans from a JSON or CSV file</string>
+    <string name="backup_import_merge">Import &amp; Merge</string>
+    <string name="backup_import_replace">Replace All Data</string>
+    <string name="backup_export_success">Exported %1$d loans successfully</string>
+    <string name="backup_import_success">Imported %1$d loans successfully</string>
+    <string name="backup_error_empty">No loans to export yet</string>
+    <string name="backup_error_failed">Backup operation failed: %1$s</string>
+
+    <!-- Empty States -->
+    <string name="empty_all_title">No Loans Added Yet</string>
+    <string name="empty_all_subtitle">Add your home, car, bike, or appliance EMIs to track monthly dues and watch your balances shrink.</string>
+    <string name="empty_pending_title">All Caught Up!</string>
+    <string name="empty_pending_subtitle">You have no pending EMIs left for this month.</string>
+    <string name="empty_paid_title">No EMIs Paid Yet This Month</string>
+    <string name="empty_paid_subtitle">Tap “Mark Paid” on a pending loan once you complete its monthly installment.</string>
+    <string name="empty_completed_title">No Completed Loans Yet</string>
+    <string name="empty_completed_subtitle">Loans will appear here automatically once all installments are paid off.</string>
+</resources>
