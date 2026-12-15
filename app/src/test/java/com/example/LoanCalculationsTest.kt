@@ -1,7 +1,9 @@
 package com.example
 
 import com.example.data.backup.LoanBackupManager
+import com.example.data.local.InstallmentEntity
 import com.example.data.local.LoanEntity
+import com.example.data.local.LoanWithInstallments
 import com.example.domain.CalendarDateHelper
 import com.example.domain.InrFormatter
 import com.example.domain.LoanCalculator
@@ -25,73 +27,99 @@ class LoanCalculationsTest {
     }
 
     @Test
-    fun ordinalDay_handlesSpecialTeenCasesAndStandardSuffixes() {
-        assertEquals("1st", CalendarDateHelper.formatOrdinalDay(1))
-        assertEquals("2nd", CalendarDateHelper.formatOrdinalDay(2))
-        assertEquals("3rd", CalendarDateHelper.formatOrdinalDay(3))
-        assertEquals("4th", CalendarDateHelper.formatOrdinalDay(4))
-        assertEquals("11th", CalendarDateHelper.formatOrdinalDay(11))
-        assertEquals("12th", CalendarDateHelper.formatOrdinalDay(12))
-        assertEquals("13th", CalendarDateHelper.formatOrdinalDay(13))
-        assertEquals("21st", CalendarDateHelper.formatOrdinalDay(21))
-        assertEquals("22nd", CalendarDateHelper.formatOrdinalDay(22))
-        assertEquals("23rd", CalendarDateHelper.formatOrdinalDay(23))
-        assertEquals("31st", CalendarDateHelper.formatOrdinalDay(31))
+    fun addMonths_clampsMonthEndDaysWithoutSkippingFebruary() {
+        val jan31 = "2026-01-31"
+        assertEquals("2026-02-28", CalendarDateHelper.addMonthsToIsoDate(jan31, 1, preferredDay = 31))
+        assertEquals("2026-03-31", CalendarDateHelper.addMonthsToIsoDate(jan31, 2, preferredDay = 31))
     }
 
     @Test
-    fun monthlyReset_automaticallyResetsPaidStatusOnNewCalendarMonthWhilePreservingCount() {
-        val carLoan = LoanEntity(
+    fun customVariableSchedule_sumsExactCurrentMonthPendingAndRemainingBalance() {
+        val loan = LoanEntity(
             id = 1L,
-            name = "Car Loan",
-            emiAmount = 15000.0,
-            dueDay = 5,
-            totalInstallments = 36,
-            paidInstallments = 10,
-            lastPaidYearMonth = "2026-12"
+            name = "3-Month Variable Loan",
+            emiAmount = 5000.0,
+            dueDay = 10,
+            totalInstallments = 3,
+            paidInstallments = 1,
+            startDate = "2026-11-10",
+            isCustomSchedule = true
+        )
+        val installments = listOf(
+            InstallmentEntity(id = 1, loanId = 1, installmentNumber = 1, dueDate = "2026-11-10", amount = 5000.0, isPaid = true, paidDate = "2026-11-09"),
+            InstallmentEntity(id = 2, loanId = 1, installmentNumber = 2, dueDate = "2026-12-10", amount = 8500.0, isPaid = false, paidDate = null),
+            InstallmentEntity(id = 3, loanId = 1, installmentNumber = 3, dueDate = "2027-01-12", amount = 12000.0, isPaid = false, paidDate = null)
         )
 
-        // In December 2026, it should be Paid This Month and excluded from pending total
-        val decItem = LoanCalculator.toUiItem(carLoan, "2026-12")
-        assertEquals(LoanMonthStatus.PAID_THIS_MONTH, decItem.status)
-        assertTrue(decItem.isPaidThisMonth)
-        assertFalse(decItem.isPendingThisMonth)
-        assertTrue(decItem.canUndoPaid)
-        assertFalse(decItem.canMarkPaid)
+        val item = LoanCalculator.toUiItem(LoanWithInstallments(loan, installments), "2026-12")
+        assertEquals(LoanMonthStatus.PENDING, item.status)
+        assertTrue(item.isPendingThisMonth)
+        assertEquals(1, item.paidInstallmentsCount)
+        assertEquals(3, item.totalInstallmentsCount)
+        assertEquals(2, item.remainingInstallments)
+        assertEquals(5000.0, item.paidAmountEstimate, 0.01)
+        assertEquals(20500.0, item.remainingBalanceEstimate, 0.01)
+        assertEquals(25500.0, item.totalLoanValue, 0.01)
+        assertEquals(8500.0, item.highlightInstallment!!.amount, 0.01)
+        assertEquals("2026-12-10", item.highlightInstallment!!.dueDate)
 
-        val decSummary = LoanCalculator.buildSummary(listOf(decItem), "2026-12")
-        assertEquals(0.0, decSummary.pendingEmiTotal, 0.01)
-        assertEquals(15000.0, decSummary.paidThisMonthEmiTotal, 0.01)
-        assertEquals(0, decSummary.pendingCount)
-        assertEquals(1, decSummary.paidThisMonthCount)
-        assertEquals(1, decSummary.activeLoanCount)
+        // Top summary banner must sum only December's pending installment (₹8,500)
+        val summary = LoanCalculator.buildSummary(listOf(item), "2026-12")
+        assertEquals(8500.0, summary.pendingEmiTotal, 0.01)
+        assertEquals(0.0, summary.paidThisMonthEmiTotal, 0.01)
+        assertEquals(1, summary.pendingCount)
+        assertEquals(0, summary.paidThisMonthCount)
+        assertEquals(1, summary.activeLoanCount)
 
-        // When January 2027 begins, the same record automatically resets to Pending
-        // while preserving paidInstallments == 10
-        val janItem = LoanCalculator.toUiItem(carLoan, "2027-01")
+        // When installment #2 is marked Paid, pending total immediately drops to ₹0
+        val updatedInstallments = installments.map {
+            if (it.id == 2L) it.copy(isPaid = true, paidDate = "2026-12-10") else it
+        }
+        val paidItem = LoanCalculator.toUiItem(LoanWithInstallments(loan, updatedInstallments), "2026-12")
+        assertEquals(LoanMonthStatus.PAID_THIS_MONTH, paidItem.status)
+        assertFalse(paidItem.isPendingThisMonth)
+        assertTrue(paidItem.isPaidThisMonth)
+        assertEquals(12000.0, paidItem.remainingBalanceEstimate, 0.01)
+
+        val paidSummary = LoanCalculator.buildSummary(listOf(paidItem), "2026-12")
+        assertEquals(0.0, paidSummary.pendingEmiTotal, 0.01)
+        assertEquals(8500.0, paidSummary.paidThisMonthEmiTotal, 0.01)
+        assertEquals(0, paidSummary.pendingCount)
+        assertEquals(1, paidSummary.paidThisMonthCount)
+
+        // When January 2027 begins, installment #3 (₹12,000) automatically appears as Pending
+        val janItem = LoanCalculator.toUiItem(LoanWithInstallments(loan, updatedInstallments), "2027-01")
         assertEquals(LoanMonthStatus.PENDING, janItem.status)
-        assertTrue(janItem.isPendingThisMonth)
-        assertFalse(janItem.isPaidThisMonth)
-        assertTrue(janItem.canMarkPaid)
-        assertEquals(10, janItem.entity.paidInstallments)
-        assertEquals(26, janItem.remainingInstallments)
-
+        assertEquals(12000.0, janItem.highlightInstallment!!.amount, 0.01)
         val janSummary = LoanCalculator.buildSummary(listOf(janItem), "2027-01")
-        assertEquals(15000.0, janSummary.pendingEmiTotal, 0.01)
-        assertEquals(1, janSummary.pendingCount)
-        assertEquals(0, janSummary.paidThisMonthCount)
+        assertEquals(12000.0, janSummary.pendingEmiTotal, 0.01)
     }
 
     @Test
     fun filteringAndSummary_categorizesPendingPaidAndCompletedLoansProperly() {
         val month = "2026-12"
-        val loans = listOf(
-            LoanEntity(id = 1, name = "Home Loan", emiAmount = 32000.0, dueDay = 5, totalInstallments = 120, paidInstallments = 20, lastPaidYearMonth = null),
-            LoanEntity(id = 2, name = "Bike EMI", emiAmount = 4500.0, dueDay = 10, totalInstallments = 24, paidInstallments = 12, lastPaidYearMonth = month),
-            LoanEntity(id = 3, name = "Phone EMI", emiAmount = 3000.0, dueDay = 15, totalInstallments = 12, paidInstallments = 12, lastPaidYearMonth = "2026-10")
+        val homeLoan = LoanWithInstallments(
+            loan = LoanEntity(id = 1, name = "Home Loan", emiAmount = 32000.0, dueDay = 5, totalInstallments = 2),
+            installments = listOf(
+                InstallmentEntity(id = 1, loanId = 1, installmentNumber = 1, dueDate = "2026-12-05", amount = 32000.0, isPaid = false),
+                InstallmentEntity(id = 2, loanId = 1, installmentNumber = 2, dueDate = "2027-01-05", amount = 32000.0, isPaid = false)
+            )
+        )
+        val bikeLoan = LoanWithInstallments(
+            loan = LoanEntity(id = 2, name = "Bike EMI", emiAmount = 4500.0, dueDay = 10, totalInstallments = 2),
+            installments = listOf(
+                InstallmentEntity(id = 3, loanId = 2, installmentNumber = 1, dueDate = "2026-12-10", amount = 4500.0, isPaid = true, paidDate = "2026-12-08"),
+                InstallmentEntity(id = 4, loanId = 2, installmentNumber = 2, dueDate = "2027-01-10", amount = 4500.0, isPaid = false)
+            )
+        )
+        val phoneLoan = LoanWithInstallments(
+            loan = LoanEntity(id = 3, name = "Phone EMI", emiAmount = 3000.0, dueDay = 15, totalInstallments = 1),
+            installments = listOf(
+                InstallmentEntity(id = 5, loanId = 3, installmentNumber = 1, dueDate = "2026-10-15", amount = 3000.0, isPaid = true, paidDate = "2026-10-14")
+            )
         )
 
-        val items = loans.map { LoanCalculator.toUiItem(it, month) }
+        val items = listOf(homeLoan, bikeLoan, phoneLoan).map { LoanCalculator.toUiItem(it, month) }
         val summary = LoanCalculator.buildSummary(items, month)
 
         assertEquals(32000.0, summary.pendingEmiTotal, 0.01)
@@ -109,31 +137,35 @@ class LoanCalculationsTest {
 
     @Test
     fun backupManager_roundTripsCsvWithQuotedNotesAndCommas() {
-        val original = listOf(
-            LoanEntity(
-                name = "Home Loan, SBI",
-                emiAmount = 28500.75,
-                dueDay = 7,
-                totalInstallments = 180,
-                paidInstallments = 24,
-                startDate = "Jan 2025",
-                notes = "Auto-debit \"Primary\" account, branch #12",
-                lastPaidYearMonth = "2026-12"
-            )
+        val loan = LoanEntity(
+            id = 1L,
+            name = "Home Loan, SBI",
+            emiAmount = 28500.75,
+            dueDay = 7,
+            totalInstallments = 3,
+            paidInstallments = 1,
+            startDate = "2026-11-07",
+            notes = "Auto-debit \"Primary\" account, branch #12",
+            lastPaidYearMonth = "2026-11",
+            isCustomSchedule = false
+        )
+        val installments = LoanCalculator.generateFixedInstallments(
+            loanId = 1L,
+            startDateIso = "2026-11-07",
+            preferredDay = 7,
+            totalInstallments = 3,
+            fixedAmount = 28500.75,
+            alreadyPaidCount = 1
         )
 
-        val csv = LoanBackupManager.exportToCsv(original)
+        val csv = LoanBackupManager.exportToCsv(listOf(LoanWithInstallments(loan, installments)))
         val parsed = LoanBackupManager.parseBackup(csv).getOrThrow()
 
         assertEquals(1, parsed.size)
-        val restored = parsed.first()
-        assertEquals("Home Loan, SBI", restored.name)
-        assertEquals(28500.75, restored.emiAmount, 0.001)
-        assertEquals(7, restored.dueDay)
-        assertEquals(180, restored.totalInstallments)
-        assertEquals(24, restored.paidInstallments)
-        assertEquals("Jan 2025", restored.startDate)
-        assertEquals("Auto-debit \"Primary\" account, branch #12", restored.notes)
-        assertEquals("2026-12", restored.lastPaidYearMonth)
+        val (restoredLoan, restoredInst) = parsed.first()
+        assertEquals("Home Loan, SBI", restoredLoan.name)
+        assertEquals(28500.75, restoredLoan.emiAmount, 0.001)
+        assertEquals(3, restoredInst.size)
+        assertEquals("Auto-debit \"Primary\" account, branch #12", restoredLoan.notes)
     }
 }

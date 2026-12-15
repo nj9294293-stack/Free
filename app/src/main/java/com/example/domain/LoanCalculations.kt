@@ -1,6 +1,8 @@
 package com.example.domain
 
+import com.example.data.local.InstallmentEntity
 import com.example.data.local.LoanEntity
+import com.example.data.local.LoanWithInstallments
 import java.util.Calendar
 import java.util.Locale
 import kotlin.math.abs
@@ -26,26 +28,56 @@ enum class LoanMonthStatus {
 }
 
 /**
- * Presentation model combining a [LoanEntity] with computed progress,
- * balance estimates, and current-month status.
+ * Editable draft row used inside the Add / Edit Loan form for Custom/Variable EMI schedules.
+ */
+data class DraftInstallment(
+    val installmentNumber: Int,
+    val dueDate: String,
+    val amountText: String,
+    val isPaid: Boolean = false,
+    val paidDate: String? = null
+)
+
+/**
+ * Presentation model combining a [LoanEntity] and its [InstallmentEntity] schedule
+ * with computed current-month due info, progress, and exact remaining balance.
  */
 data class LoanUiItem(
     val entity: LoanEntity,
+    val installments: List<InstallmentEntity>,
     val status: LoanMonthStatus,
     val isCompleted: Boolean,
     val isPaidThisMonth: Boolean,
     val isPendingThisMonth: Boolean,
+    val paidInstallmentsCount: Int,
+    val totalInstallmentsCount: Int,
     val remainingInstallments: Int,
     val progressFraction: Float,
     val paidAmountEstimate: Double,
     val remainingBalanceEstimate: Double,
     val totalLoanValue: Double,
-    val canMarkPaid: Boolean,
-    val canUndoPaid: Boolean
-)
+    /**
+     * The installment highlighted on the Loan Card:
+     * 1) Earliest unpaid installment due in the current month, OR
+     * 2) Latest paid installment due in the current month, OR
+     * 3) Earliest unpaid installment overall (overdue/upcoming), OR
+     * 4) Final installment (for completed loans).
+     */
+    val highlightInstallment: InstallmentEntity?,
+    /** Specific installment to mark paid when tapping "Mark Paid" on the card. */
+    val actionablePendingInstallment: InstallmentEntity?,
+    /** Specific installment to revert when tapping "Undo / Mark Pending" on the card. */
+    val actionableUndoInstallment: InstallmentEntity?,
+    val pendingThisMonthAmount: Double,
+    val paidThisMonthAmount: Double
+) {
+    val canMarkPaid: Boolean get() = actionablePendingInstallment != null
+    val canUndoPaid: Boolean get() = actionablePendingInstallment == null && actionableUndoInstallment != null
+}
 
 /**
  * Aggregated monthly summary displayed in the top hero banner.
+ * Sums exact individual installment amounts whose dueDate falls in [yearMonth].
  */
 data class MonthlySummary(
     val yearMonth: String,
@@ -62,41 +94,130 @@ data class MonthlySummary(
 )
 
 /**
- * Domain calculation utilities for EMI progress, monthly resets, and summary totals.
+ * Domain calculation utilities for Fixed and Custom/Variable EMI schedules.
  */
 object LoanCalculator {
 
-    fun toUiItem(loan: LoanEntity, currentYearMonth: String): LoanUiItem {
-        val safeTotal = loan.totalInstallments.coerceAtLeast(1)
-        val safePaid = loan.paidInstallments.coerceIn(0, safeTotal)
-        val isCompleted = safePaid >= safeTotal
-        val isPaidThisMonth = loan.lastPaidYearMonth == currentYearMonth && safePaid > 0
-        val isPendingThisMonth = !isCompleted && !isPaidThisMonth
-        val remainingInstallments = (safeTotal - safePaid).coerceAtLeast(0)
+    /**
+     * Generates a fixed-amount monthly installment schedule starting on [startDateIso].
+     */
+    fun generateFixedInstallments(
+        loanId: Long = 0L,
+        startDateIso: String,
+        preferredDay: Int,
+        totalInstallments: Int,
+        fixedAmount: Double,
+        alreadyPaidCount: Int,
+        todayIso: String = CalendarDateHelper.todayIso()
+    ): List<InstallmentEntity> {
+        val safeTotal = totalInstallments.coerceAtLeast(1)
+        val safePaid = alreadyPaidCount.coerceIn(0, safeTotal)
+        val safeDay = preferredDay.coerceIn(1, 31)
+        val normalizedStart = CalendarDateHelper.normalizeOrDefaultStartIso(startDateIso, safeDay)
+
+        return List(safeTotal) { idx ->
+            val dueDate = CalendarDateHelper.addMonthsToIsoDate(
+                startIsoDate = normalizedStart,
+                monthsToAdd = idx,
+                preferredDay = safeDay
+            )
+            val isPaid = idx < safePaid
+            InstallmentEntity(
+                id = 0L,
+                loanId = loanId,
+                installmentNumber = idx + 1,
+                dueDate = dueDate,
+                amount = fixedAmount,
+                isPaid = isPaid,
+                paidDate = if (isPaid) todayIso else null
+            )
+        }
+    }
+
+    /**
+     * Ensures any [LoanWithInstallments] has usable installment rows (defensive fallback
+     * if a legacy record has no rows yet).
+     */
+    fun resolveInstallments(record: LoanWithInstallments): List<InstallmentEntity> {
+        val existing = record.sortedInstallments
+        if (existing.isNotEmpty()) return existing
+
+        val loan = record.loan
+        val fallbackStart = CalendarDateHelper.normalizeOrDefaultStartIso(
+            rawStart = loan.startDate,
+            preferredDay = loan.dueDay
+        )
+        return generateFixedInstallments(
+            loanId = loan.id,
+            startDateIso = fallbackStart,
+            preferredDay = loan.dueDay,
+            totalInstallments = loan.totalInstallments,
+            fixedAmount = loan.emiAmount,
+            alreadyPaidCount = loan.paidInstallments
+        )
+    }
+
+    fun toUiItem(record: LoanWithInstallments, currentYearMonth: String): LoanUiItem {
+        val loan = record.loan
+        val installments = resolveInstallments(record)
+        val totalCount = installments.size.coerceAtLeast(1)
+        val paidCount = installments.count { it.isPaid }
+        val remainingCount = (totalCount - paidCount).coerceAtLeast(0)
+        val isCompleted = paidCount >= totalCount
+
+        val thisMonthInstallments = installments.filter {
+            CalendarDateHelper.yearMonthOf(it.dueDate) == currentYearMonth
+        }
+        val pendingThisMonthList = thisMonthInstallments.filter { !it.isPaid }
+        val paidThisMonthList = thisMonthInstallments.filter { it.isPaid }
+
+        val pendingThisMonthAmount = pendingThisMonthList.sumOf { it.amount }
+        val paidThisMonthAmount = paidThisMonthList.sumOf { it.amount }
+
+        val isPendingThisMonth = pendingThisMonthList.isNotEmpty()
+        val isPaidThisMonth = !isPendingThisMonth && paidThisMonthList.isNotEmpty()
 
         val status = when {
             isCompleted -> LoanMonthStatus.COMPLETED
+            isPendingThisMonth -> LoanMonthStatus.PENDING
             isPaidThisMonth -> LoanMonthStatus.PAID_THIS_MONTH
             else -> LoanMonthStatus.PENDING
         }
 
-        val paidEstimate = safePaid * loan.emiAmount
-        val remainingEstimate = remainingInstallments * loan.emiAmount
-        val totalValue = safeTotal * loan.emiAmount
+        val nextUnpaidOverall = installments.firstOrNull { !it.isPaid }
+        val actionablePending = pendingThisMonthList.firstOrNull() ?: nextUnpaidOverall
+        val actionableUndo = paidThisMonthList.lastOrNull()
+
+        val highlightInstallment = when {
+            pendingThisMonthList.isNotEmpty() -> pendingThisMonthList.first()
+            paidThisMonthList.isNotEmpty() -> paidThisMonthList.last()
+            nextUnpaidOverall != null -> nextUnpaidOverall
+            else -> installments.lastOrNull()
+        }
+
+        val paidTotal = installments.filter { it.isPaid }.sumOf { it.amount }
+        val remainingTotal = installments.filter { !it.isPaid }.sumOf { it.amount }
+        val totalLoanValue = installments.sumOf { it.amount }
 
         return LoanUiItem(
             entity = loan,
+            installments = installments,
             status = status,
             isCompleted = isCompleted,
             isPaidThisMonth = isPaidThisMonth,
             isPendingThisMonth = isPendingThisMonth,
-            remainingInstallments = remainingInstallments,
-            progressFraction = (safePaid.toFloat() / safeTotal.toFloat()).coerceIn(0f, 1f),
-            paidAmountEstimate = paidEstimate,
-            remainingBalanceEstimate = remainingEstimate,
-            totalLoanValue = totalValue,
-            canMarkPaid = isPendingThisMonth,
-            canUndoPaid = isPaidThisMonth
+            paidInstallmentsCount = paidCount,
+            totalInstallmentsCount = totalCount,
+            remainingInstallments = remainingCount,
+            progressFraction = (paidCount.toFloat() / totalCount.toFloat()).coerceIn(0f, 1f),
+            paidAmountEstimate = paidTotal,
+            remainingBalanceEstimate = remainingTotal,
+            totalLoanValue = totalLoanValue,
+            highlightInstallment = highlightInstallment,
+            actionablePendingInstallment = actionablePending,
+            actionableUndoInstallment = actionableUndo,
+            pendingThisMonthAmount = pendingThisMonthAmount,
+            paidThisMonthAmount = paidThisMonthAmount
         )
     }
 
@@ -115,12 +236,13 @@ object LoanCalculator {
                 activeCount++
             }
 
+            pendingTotal += item.pendingThisMonthAmount
+            paidThisMonthTotal += item.paidThisMonthAmount
+
             if (item.isPendingThisMonth) {
                 pendingCount++
-                pendingTotal += item.entity.emiAmount
             } else if (item.isPaidThisMonth) {
                 paidCount++
-                paidThisMonthTotal += item.entity.emiAmount
             }
         }
 
@@ -156,22 +278,22 @@ object LoanCalculator {
             LoanFilter.COMPLETED -> items.filter { it.isCompleted }
         }
 
-        // Order: Pending loans first (by upcoming dueDay), then Paid this month, then Completed
         return filtered.sortedWith(
             compareBy<LoanUiItem> {
                 when {
                     it.isPendingThisMonth -> 0
-                    it.isPaidThisMonth && !it.isCompleted -> 1
-                    else -> 2
+                    !it.isCompleted && !it.isPaidThisMonth -> 1
+                    it.isPaidThisMonth && !it.isCompleted -> 2
+                    else -> 3
                 }
-            }.thenBy { it.entity.dueDay }
+            }.thenBy { it.highlightInstallment?.dueDate ?: "9999-12-31" }
                 .thenBy { it.entity.name.lowercase(Locale.ROOT) }
         )
     }
 }
 
 /**
- * Calendar and ordinal date helpers compatible with minSdk 24.
+ * Calendar and ISO-8601 date helpers compatible with minSdk 24.
  */
 object CalendarDateHelper {
 
@@ -191,10 +313,132 @@ object CalendarDateHelper {
         return String.format(Locale.US, "%04d-%02d", year, month)
     }
 
-    fun currentShortMonthYear(calendar: Calendar = Calendar.getInstance()): String {
+    fun todayIso(calendar: Calendar = Calendar.getInstance()): String {
         val year = calendar.get(Calendar.YEAR)
-        val monthIdx = calendar.get(Calendar.MONTH).coerceIn(0, 11)
-        return "${shortMonthNames[monthIdx]} $year"
+        val month = calendar.get(Calendar.MONTH) + 1
+        val day = calendar.get(Calendar.DAY_OF_MONTH)
+        return String.format(Locale.US, "%04d-%02d-%02d", year, month, day)
+    }
+
+    fun buildIsoDate(year: Int, monthOneBased: Int, day: Int): String {
+        val clampedMonth = monthOneBased.coerceIn(1, 12)
+        val cal = Calendar.getInstance().apply {
+            clear()
+            set(Calendar.YEAR, year)
+            set(Calendar.MONTH, clampedMonth - 1)
+            set(Calendar.DAY_OF_MONTH, 1)
+        }
+        val maxDay = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
+        val clampedDay = day.coerceIn(1, maxDay)
+        return String.format(Locale.US, "%04d-%02d-%02d", year, clampedMonth, clampedDay)
+    }
+
+    fun addMonthsToIsoDate(
+        startIsoDate: String,
+        monthsToAdd: Int,
+        preferredDay: Int? = null
+    ): String {
+        val parsed = parseIsoDateParts(startIsoDate)
+        val baseYear = parsed?.first ?: Calendar.getInstance().get(Calendar.YEAR)
+        val baseMonth = parsed?.second ?: (Calendar.getInstance().get(Calendar.MONTH) + 1)
+        val baseDay = preferredDay ?: parsed?.third ?: Calendar.getInstance().get(Calendar.DAY_OF_MONTH)
+
+        val totalMonths = (baseYear * 12 + (baseMonth - 1)) + monthsToAdd
+        val targetYear = Math.floorDiv(totalMonths, 12)
+        val targetMonth = Math.floorMod(totalMonths, 12) + 1
+        return buildIsoDate(targetYear, targetMonth, baseDay)
+    }
+
+    fun yearMonthOf(isoDate: String): String {
+        val parts = parseIsoDateParts(isoDate) ?: return ""
+        return String.format(Locale.US, "%04d-%02d", parts.first, parts.second)
+    }
+
+    fun dayOfIsoDate(isoDate: String): Int? = parseIsoDateParts(isoDate)?.third
+
+    fun isValidIsoDate(value: String): Boolean {
+        val parts = value.trim().split("-")
+        if (parts.size != 3) return false
+        val year = parts[0].toIntOrNull() ?: return false
+        val month = parts[1].toIntOrNull() ?: return false
+        val day = parts[2].toIntOrNull() ?: return false
+        if (year !in 2000..2100 || month !in 1..12) return false
+        val cal = Calendar.getInstance().apply {
+            clear()
+            set(Calendar.YEAR, year)
+            set(Calendar.MONTH, month - 1)
+            set(Calendar.DAY_OF_MONTH, 1)
+        }
+        return day in 1..cal.getActualMaximum(Calendar.DAY_OF_MONTH)
+    }
+
+    fun parseIsoDateParts(isoDate: String): Triple<Int, Int, Int>? {
+        val parts = isoDate.trim().split("-")
+        if (parts.size != 3) return null
+        val year = parts[0].toIntOrNull() ?: return null
+        val month = parts[1].toIntOrNull() ?: return null
+        val day = parts[2].toIntOrNull() ?: return null
+        if (year !in 1970..2200 || month !in 1..12 || day !in 1..31) return null
+        return Triple(year, month, day)
+    }
+
+    fun isoDateToUtcMillis(isoDate: String): Long? {
+        val parts = parseIsoDateParts(isoDate) ?: return null
+        val cal = Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply {
+            clear()
+            set(Calendar.YEAR, parts.first)
+            set(Calendar.MONTH, parts.second - 1)
+            set(Calendar.DAY_OF_MONTH, parts.third)
+        }
+        return cal.timeInMillis
+    }
+
+    fun utcMillisToIsoDate(utcMillis: Long): String {
+        val cal = Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply {
+            timeInMillis = utcMillis
+        }
+        return buildIsoDate(
+            year = cal.get(Calendar.YEAR),
+            monthOneBased = cal.get(Calendar.MONTH) + 1,
+            day = cal.get(Calendar.DAY_OF_MONTH)
+        )
+    }
+
+    /**
+     * Converts a legacy start date string (like "Jan 2026"), ISO date ("2026-01-05"),
+     * or empty string into a clean ISO start date anchored on [preferredDay].
+     */
+    fun normalizeOrDefaultStartIso(
+        rawStart: String,
+        preferredDay: Int,
+        fallbackCalendar: Calendar = Calendar.getInstance()
+    ): String {
+        val trimmed = rawStart.trim()
+        if (isValidIsoDate(trimmed)) {
+            return trimmed
+        }
+        // Try parsing "MMM yyyy" (e.g., "Jan 2026")
+        val tokens = trimmed.split(" ").filter { it.isNotBlank() }
+        if (tokens.size == 2) {
+            val monthIdx = shortMonthNames.indexOfFirst { it.equals(tokens[0], ignoreCase = true) }
+                .takeIf { it >= 0 }
+                ?: monthNames.indexOfFirst { it.equals(tokens[0], ignoreCase = true) }
+            val year = tokens[1].toIntOrNull()
+            if (monthIdx >= 0 && year != null && year in 2000..2100) {
+                return buildIsoDate(year, monthIdx + 1, preferredDay)
+            }
+        }
+        return buildIsoDate(
+            year = fallbackCalendar.get(Calendar.YEAR),
+            monthOneBased = fallbackCalendar.get(Calendar.MONTH) + 1,
+            day = preferredDay
+        )
+    }
+
+    fun formatDisplayDate(isoDate: String): String {
+        val parts = parseIsoDateParts(isoDate) ?: return isoDate
+        val shortMonth = shortMonthNames[(parts.second - 1).coerceIn(0, 11)]
+        return "${parts.third} $shortMonth ${parts.first}"
     }
 
     fun formatMonthYearLabel(yearMonth: String): String {

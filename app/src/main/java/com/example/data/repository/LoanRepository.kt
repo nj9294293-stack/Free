@@ -1,51 +1,58 @@
 package com.example.data.repository
 
+import com.example.data.local.InstallmentEntity
 import com.example.data.local.LoanDao
 import com.example.data.local.LoanEntity
+import com.example.data.local.LoanWithInstallments
+import com.example.domain.CalendarDateHelper
+import com.example.domain.LoanCalculator
 import kotlinx.coroutines.flow.Flow
 
 /**
- * Repository encapsulating all Room persistence operations and monthly payment
- * transitions for loans.
+ * Repository encapsulating all Room persistence operations for both Fixed
+ * and Custom / Variable EMI loans and their individual installment schedules.
  */
 class LoanRepository(
     private val loanDao: LoanDao
 ) {
-    val allLoans: Flow<List<LoanEntity>> = loanDao.getAllLoans()
+    val allLoansWithInstallments: Flow<List<LoanWithInstallments>> =
+        loanDao.getAllLoansWithInstallments()
 
-    suspend fun getAllLoansSnapshot(): List<LoanEntity> = loanDao.getAllLoansOnce()
+    fun observeLoanWithInstallments(loanId: Long): Flow<LoanWithInstallments?> =
+        loanDao.observeLoanWithInstallments(loanId)
 
-    suspend fun addLoan(loan: LoanEntity): Long {
+    suspend fun getAllLoansSnapshot(): List<LoanWithInstallments> =
+        loanDao.getAllLoansWithInstallmentsOnce()
+
+    /**
+     * Inserts a new loan together with its full list of monthly installments.
+     */
+    suspend fun addLoanWithInstallments(
+        loan: LoanEntity,
+        installments: List<InstallmentEntity>
+    ): Long {
         val now = System.currentTimeMillis()
-        val sanitized = loan.copy(
-            id = 0L,
-            name = loan.name.trim(),
-            dueDay = loan.dueDay.coerceIn(1, 31),
-            totalInstallments = loan.totalInstallments.coerceAtLeast(1),
-            paidInstallments = loan.paidInstallments.coerceIn(0, loan.totalInstallments.coerceAtLeast(1)),
-            startDate = loan.startDate.trim(),
-            notes = loan.notes.trim(),
-            createdAt = now,
-            updatedAt = now
+        val normalizedInstallments = normalizeInstallments(loan, installments)
+        val syncedLoan = syncParentFromInstallments(
+            loan = loan.copy(id = 0L, createdAt = now, updatedAt = now),
+            installments = normalizedInstallments
         )
-        return loanDao.insertLoan(sanitized)
+        return loanDao.insertLoanWithInstallments(syncedLoan, normalizedInstallments)
     }
 
-    suspend fun updateLoan(loan: LoanEntity) {
-        val safeTotal = loan.totalInstallments.coerceAtLeast(1)
-        val safePaid = loan.paidInstallments.coerceIn(0, safeTotal)
-        val sanitized = loan.copy(
-            name = loan.name.trim(),
-            dueDay = loan.dueDay.coerceIn(1, 31),
-            totalInstallments = safeTotal,
-            paidInstallments = safePaid,
-            startDate = loan.startDate.trim(),
-            notes = loan.notes.trim(),
-            // If user manually reduced paid installments to 0, clear monthly paid marker
-            lastPaidYearMonth = if (safePaid == 0) null else loan.lastPaidYearMonth,
-            updatedAt = System.currentTimeMillis()
+    /**
+     * Updates an existing loan and replaces its installment schedule atomically.
+     */
+    suspend fun updateLoanWithInstallments(
+        loan: LoanEntity,
+        installments: List<InstallmentEntity>
+    ) {
+        val normalizedInstallments = normalizeInstallments(loan, installments)
+        val syncedLoan = syncParentFromInstallments(
+            loan = loan.copy(updatedAt = System.currentTimeMillis()),
+            installments = normalizedInstallments
         )
-        loanDao.updateLoan(sanitized)
+        loanDao.updateLoanWithInstallments(syncedLoan, normalizedInstallments)
     }
 
     suspend fun deleteLoan(loan: LoanEntity) {
@@ -53,86 +60,136 @@ class LoanRepository(
     }
 
     /**
-     * Marks a loan's EMI as Paid for [currentYearMonth].
-     * Increments [LoanEntity.paidInstallments] by 1 (capped at totalInstallments) and
-     * records [currentYearMonth] so the loan is excluded from this month's pending total.
+     * Marks a specific installment Paid or Pending and syncs the parent loan's
+     * aggregate counters atomically.
      */
-    suspend fun markPaidForMonth(loan: LoanEntity, currentYearMonth: String): LoanEntity? {
-        if (loan.paidInstallments >= loan.totalInstallments) return null
-        if (loan.lastPaidYearMonth == currentYearMonth) return null
-
-        val updated = loan.copy(
-            paidInstallments = (loan.paidInstallments + 1).coerceAtMost(loan.totalInstallments),
-            previousPaidYearMonth = loan.lastPaidYearMonth,
-            lastPaidYearMonth = currentYearMonth,
-            updatedAt = System.currentTimeMillis()
+    suspend fun setInstallmentPaid(
+        installment: InstallmentEntity,
+        isPaid: Boolean,
+        paidDateIso: String? = if (isPaid) CalendarDateHelper.todayIso() else null
+    ): InstallmentEntity {
+        val updatedInstallment = installment.copy(
+            isPaid = isPaid,
+            paidDate = if (isPaid) (paidDateIso ?: CalendarDateHelper.todayIso()) else null
         )
-        loanDao.updateLoan(updated)
-        return updated
+        loanDao.updateInstallment(updatedInstallment)
+        refreshParentSummaryFields(installment.loanId)
+        return updatedInstallment
     }
 
     /**
-     * Reverts a loan that was marked Paid in [currentYearMonth] back to Pending.
-     * Decrements [LoanEntity.paidInstallments] by 1 (floored at 0) and restores
-     * the previous month marker.
+     * Updates an individual installment's amount, due date, or paid status
+     * from the Loan Details / Schedule screen.
      */
-    suspend fun undoPaidForMonth(loan: LoanEntity, currentYearMonth: String): LoanEntity? {
-        if (loan.lastPaidYearMonth != currentYearMonth) return null
-        if (loan.paidInstallments <= 0) return null
-
-        val restoredPrevious = loan.previousPaidYearMonth?.takeIf { it != currentYearMonth }
-        val updated = loan.copy(
-            paidInstallments = (loan.paidInstallments - 1).coerceAtLeast(0),
-            lastPaidYearMonth = restoredPrevious,
-            previousPaidYearMonth = null,
-            updatedAt = System.currentTimeMillis()
+    suspend fun updateSingleInstallment(updatedInstallment: InstallmentEntity) {
+        val sanitized = updatedInstallment.copy(
+            amount = updatedInstallment.amount.coerceAtLeast(0.01),
+            paidDate = if (updatedInstallment.isPaid) {
+                updatedInstallment.paidDate ?: CalendarDateHelper.todayIso()
+            } else {
+                null
+            }
         )
-        loanDao.updateLoan(updated)
-        return updated
+        loanDao.updateInstallment(sanitized)
+        refreshParentSummaryFields(sanitized.loanId)
     }
 
     /**
-     * Imports backup loans by appending them as new entries.
+     * Imports backup loans by appending them with their installment schedules.
      */
-    suspend fun importLoansMerge(loans: List<LoanEntity>) {
-        if (loans.isEmpty()) return
+    suspend fun importLoansMerge(entries: List<Pair<LoanEntity, List<InstallmentEntity>>>) {
+        if (entries.isEmpty()) return
         val now = System.currentTimeMillis()
-        val prepared = loans.mapIndexed { index, loan ->
-            val safeTotal = loan.totalInstallments.coerceAtLeast(1)
-            loan.copy(
-                id = 0L,
-                name = loan.name.trim(),
-                dueDay = loan.dueDay.coerceIn(1, 31),
-                totalInstallments = safeTotal,
-                paidInstallments = loan.paidInstallments.coerceIn(0, safeTotal),
-                startDate = loan.startDate.trim(),
-                notes = loan.notes.trim(),
-                createdAt = now + index,
-                updatedAt = now + index
+        entries.forEachIndexed { index, (loan, rawInstallments) ->
+            val normalized = normalizeInstallments(loan, rawInstallments)
+            val syncedLoan = syncParentFromInstallments(
+                loan = loan.copy(id = 0L, createdAt = now + index, updatedAt = now + index),
+                installments = normalized
+            )
+            loanDao.insertLoanWithInstallments(syncedLoan, normalized)
+        }
+    }
+
+    /**
+     * Replaces all existing loans and installments atomically with imported data.
+     */
+    suspend fun replaceAllLoans(entries: List<Pair<LoanEntity, List<InstallmentEntity>>>) {
+        val now = System.currentTimeMillis()
+        val prepared = entries.mapIndexed { index, (loan, rawInstallments) ->
+            val normalized = normalizeInstallments(loan, rawInstallments)
+            val syncedLoan = syncParentFromInstallments(
+                loan = loan.copy(id = 0L, createdAt = now + index, updatedAt = now + index),
+                installments = normalized
+            )
+            syncedLoan to normalized
+        }
+        loanDao.replaceAllLoansWithInstallments(prepared)
+    }
+
+    private suspend fun refreshParentSummaryFields(loanId: Long) {
+        val existing = loanDao.getLoanWithInstallmentsById(loanId) ?: return
+        val synced = syncParentFromInstallments(
+            loan = existing.loan.copy(updatedAt = System.currentTimeMillis()),
+            installments = existing.sortedInstallments
+        )
+        loanDao.updateLoan(synced)
+    }
+
+    private fun normalizeInstallments(
+        loan: LoanEntity,
+        installments: List<InstallmentEntity>
+    ): List<InstallmentEntity> {
+        val base = if (installments.isNotEmpty()) {
+            installments
+        } else {
+            LoanCalculator.generateFixedInstallments(
+                loanId = loan.id,
+                startDateIso = loan.startDate,
+                preferredDay = loan.dueDay,
+                totalInstallments = loan.totalInstallments,
+                fixedAmount = loan.emiAmount,
+                alreadyPaidCount = loan.paidInstallments
             )
         }
-        loanDao.insertLoans(prepared)
-    }
-
-    /**
-     * Replaces all existing loans with the imported backup dataset atomically.
-     */
-    suspend fun replaceAllLoans(loans: List<LoanEntity>) {
-        val now = System.currentTimeMillis()
-        val prepared = loans.mapIndexed { index, loan ->
-            val safeTotal = loan.totalInstallments.coerceAtLeast(1)
-            loan.copy(
-                id = 0L,
-                name = loan.name.trim(),
-                dueDay = loan.dueDay.coerceIn(1, 31),
-                totalInstallments = safeTotal,
-                paidInstallments = loan.paidInstallments.coerceIn(0, safeTotal),
-                startDate = loan.startDate.trim(),
-                notes = loan.notes.trim(),
-                createdAt = now + index,
-                updatedAt = now + index
+        return base.mapIndexed { idx, inst ->
+            inst.copy(
+                installmentNumber = idx + 1,
+                amount = inst.amount.coerceAtLeast(0.01),
+                paidDate = if (inst.isPaid) (inst.paidDate ?: CalendarDateHelper.todayIso()) else null
             )
         }
-        loanDao.replaceAllLoans(prepared)
+    }
+
+    private fun syncParentFromInstallments(
+        loan: LoanEntity,
+        installments: List<InstallmentEntity>
+    ): LoanEntity {
+        val total = installments.size.coerceAtLeast(1)
+        val paidCount = installments.count { it.isPaid }
+        val firstDue = installments.firstOrNull()?.dueDate
+        val representativeAmount = installments.firstOrNull { !it.isPaid }?.amount
+            ?: installments.firstOrNull()?.amount
+            ?: loan.emiAmount
+        val derivedDueDay = firstDue?.let { CalendarDateHelper.dayOfIsoDate(it) }
+            ?: loan.dueDay.coerceIn(1, 31)
+        val latestPaidMonth = installments
+            .filter { it.isPaid }
+            .maxByOrNull { it.dueDate }
+            ?.let { CalendarDateHelper.yearMonthOf(it.dueDate) }
+            ?.takeIf { it.isNotBlank() }
+
+        val hasVariableAmounts = installments.map { it.amount }.distinct().size > 1
+
+        return loan.copy(
+            name = loan.name.trim(),
+            emiAmount = representativeAmount,
+            dueDay = derivedDueDay,
+            totalInstallments = total,
+            paidInstallments = paidCount,
+            startDate = loan.startDate.trim().ifBlank { firstDue.orEmpty() },
+            notes = loan.notes.trim(),
+            lastPaidYearMonth = latestPaidMonth,
+            isCustomSchedule = loan.isCustomSchedule || hasVariableAmounts
+        )
     }
 }

@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.backup.LoanBackupManager
+import com.example.data.local.InstallmentEntity
 import com.example.data.local.LoanEntity
 import com.example.data.repository.LoanRepository
 import com.example.domain.CalendarDateHelper
@@ -38,25 +39,38 @@ data class LoanTrackerUiState(
 )
 
 /**
- * Validated input payload submitted by the Add / Edit Loan form.
+ * Validated input payload submitted by the Add / Edit Loan form,
+ * supporting both Fixed EMI and Custom / Variable EMI schedules.
  */
 data class LoanFormInput(
     val existingLoan: LoanEntity? = null,
     val name: String,
+    val isCustomSchedule: Boolean,
     val emiAmount: Double,
     val dueDay: Int,
     val totalInstallments: Int,
     val paidInstallments: Int,
     val startDate: String,
-    val notes: String
+    val notes: String,
+    val installments: List<InstallmentEntity>
 )
 
 /**
  * One-shot UI feedback events rendered via Snackbar.
  */
 sealed interface LoanUiEvent {
-    data class MarkedPaid(val loan: LoanEntity, val monthLabel: String) : LoanUiEvent
-    data class MarkedPending(val loanName: String) : LoanUiEvent
+    data class MarkedPaid(
+        val loanName: String,
+        val installment: InstallmentEntity,
+        val dueLabel: String
+    ) : LoanUiEvent
+
+    data class MarkedPending(
+        val loanName: String,
+        val installmentNumber: Int
+    ) : LoanUiEvent
+
+    data class InstallmentUpdated(val installmentNumber: Int) : LoanUiEvent
     data object LoanSaved : LoanUiEvent
     data object LoanUpdated : LoanUiEvent
     data object LoanDeleted : LoanUiEvent
@@ -66,8 +80,9 @@ sealed interface LoanUiEvent {
 }
 
 /**
- * ViewModel managing Room data flows, monthly status calculations,
- * filter selection, and offline JSON/CSV backup operations.
+ * ViewModel managing relational Room flows (`LoanWithInstallments`),
+ * exact monthly installment calculations, individual installment editing,
+ * and offline JSON/CSV backup operations.
  */
 class LoanTrackerViewModel(
     private val repository: LoanRepository,
@@ -81,11 +96,11 @@ class LoanTrackerViewModel(
     val events: SharedFlow<LoanUiEvent> = _events.asSharedFlow()
 
     val uiState: StateFlow<LoanTrackerUiState> = combine(
-        repository.allLoans,
+        repository.allLoansWithInstallments,
         _selectedFilter,
         _currentYearMonth
-    ) { entities, filter, yearMonth ->
-        val uiItems = entities.map { LoanCalculator.toUiItem(it, yearMonth) }
+    ) { records, filter, yearMonth ->
+        val uiItems = records.map { LoanCalculator.toUiItem(it, yearMonth) }
         val summary = LoanCalculator.buildSummary(uiItems, yearMonth)
         val filtered = LoanCalculator.filterAndSort(uiItems, filter)
         LoanTrackerUiState(
@@ -106,8 +121,6 @@ class LoanTrackerViewModel(
 
     /**
      * Refreshes the active calendar month (called when the app resumes).
-     * If a new calendar month has started, all active loans automatically
-     * transition back to Pending without modifying paid installment totals.
      */
     fun refreshCurrentMonth() {
         val latest = CalendarDateHelper.currentYearMonth()
@@ -124,29 +137,33 @@ class LoanTrackerViewModel(
         viewModelScope.launch {
             val existing = input.existingLoan
             if (existing == null) {
-                repository.addLoan(
-                    LoanEntity(
+                repository.addLoanWithInstallments(
+                    loan = LoanEntity(
                         name = input.name,
                         emiAmount = input.emiAmount,
                         dueDay = input.dueDay,
                         totalInstallments = input.totalInstallments,
                         paidInstallments = input.paidInstallments,
                         startDate = input.startDate,
-                        notes = input.notes
-                    )
+                        notes = input.notes,
+                        isCustomSchedule = input.isCustomSchedule
+                    ),
+                    installments = input.installments
                 )
                 _events.emit(LoanUiEvent.LoanSaved)
             } else {
-                repository.updateLoan(
-                    existing.copy(
+                repository.updateLoanWithInstallments(
+                    loan = existing.copy(
                         name = input.name,
                         emiAmount = input.emiAmount,
                         dueDay = input.dueDay,
                         totalInstallments = input.totalInstallments,
                         paidInstallments = input.paidInstallments,
                         startDate = input.startDate,
-                        notes = input.notes
-                    )
+                        notes = input.notes,
+                        isCustomSchedule = input.isCustomSchedule
+                    ),
+                    installments = input.installments
                 )
                 _events.emit(LoanUiEvent.LoanUpdated)
             }
@@ -160,28 +177,56 @@ class LoanTrackerViewModel(
         }
     }
 
-    fun markLoanPaid(loan: LoanEntity) {
+    /**
+     * Marks a specific installment Paid and immediately deducts its exact amount
+     * from the current month's pending total if its due date falls in this month.
+     */
+    fun markInstallmentPaid(loanName: String, installment: InstallmentEntity) {
         viewModelScope.launch {
-            val yearMonth = _currentYearMonth.value
-            val updated = repository.markPaidForMonth(loan, yearMonth)
-            if (updated != null) {
-                _events.emit(
-                    LoanUiEvent.MarkedPaid(
-                        loan = updated,
-                        monthLabel = CalendarDateHelper.formatMonthYearLabel(yearMonth)
-                    )
+            val updated = repository.setInstallmentPaid(installment, isPaid = true)
+            _events.emit(
+                LoanUiEvent.MarkedPaid(
+                    loanName = loanName,
+                    installment = updated,
+                    dueLabel = CalendarDateHelper.formatDisplayDate(updated.dueDate)
                 )
-            }
+            )
         }
     }
 
-    fun undoLoanPaid(loan: LoanEntity) {
+    /**
+     * Reverts a specific paid installment back to Pending.
+     */
+    fun undoInstallmentPaid(loanName: String, installment: InstallmentEntity) {
         viewModelScope.launch {
-            val yearMonth = _currentYearMonth.value
-            val reverted = repository.undoPaidForMonth(loan, yearMonth)
-            if (reverted != null) {
-                _events.emit(LoanUiEvent.MarkedPending(reverted.name))
-            }
+            repository.setInstallmentPaid(installment, isPaid = false)
+            _events.emit(
+                LoanUiEvent.MarkedPending(
+                    loanName = loanName,
+                    installmentNumber = installment.installmentNumber
+                )
+            )
+        }
+    }
+
+    /**
+     * Toggles a single installment's Paid / Pending state from the Loan Details schedule.
+     */
+    fun toggleInstallmentPaid(loanName: String, installment: InstallmentEntity) {
+        if (installment.isPaid) {
+            undoInstallmentPaid(loanName, installment)
+        } else {
+            markInstallmentPaid(loanName, installment)
+        }
+    }
+
+    /**
+     * Saves edits to an individual installment's amount, due date, or paid status.
+     */
+    fun updateSingleInstallment(updatedInstallment: InstallmentEntity) {
+        viewModelScope.launch {
+            repository.updateSingleInstallment(updatedInstallment)
+            _events.emit(LoanUiEvent.InstallmentUpdated(updatedInstallment.installmentNumber))
         }
     }
 
@@ -213,13 +258,13 @@ class LoanTrackerViewModel(
                 LoanBackupManager.parseBackup(rawContent)
             }
             parsedResult.fold(
-                onSuccess = { importedLoans ->
+                onSuccess = { importedEntries ->
                     if (replaceExisting) {
-                        repository.replaceAllLoans(importedLoans)
+                        repository.replaceAllLoans(importedEntries)
                     } else {
-                        repository.importLoansMerge(importedLoans)
+                        repository.importLoansMerge(importedEntries)
                     }
-                    _events.emit(LoanUiEvent.ImportSuccess(importedLoans.size))
+                    _events.emit(LoanUiEvent.ImportSuccess(importedEntries.size))
                 },
                 onFailure = { error ->
                     _events.emit(

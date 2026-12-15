@@ -65,6 +65,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.local.InstallmentEntity
 import com.example.domain.CalendarDateHelper
 import com.example.domain.InrFormatter
 import com.example.domain.LoanMonthStatus
@@ -74,14 +75,16 @@ import com.example.ui.theme.LocalLedgerColors
 import java.util.Locale
 
 /**
- * Displays a single loan's EMI amount, due date, installment progress bar,
- * balance estimates, monthly status badge, and quick Mark Paid / Undo controls.
+ * Displays a single loan's current/next due installment amount, due date,
+ * Fixed/Custom badge, installment progress bar, exact unpaid remaining balance,
+ * and quick Mark Paid / Undo controls. Tapping the card opens the full schedule.
  */
 @Composable
 fun LoanCard(
     item: LoanUiItem,
-    onMarkPaid: () -> Unit,
-    onUndoPaid: () -> Unit,
+    onOpenDetails: () -> Unit,
+    onMarkInstallmentPaid: (InstallmentEntity) -> Unit,
+    onUndoInstallmentPaid: (InstallmentEntity) -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier
@@ -114,11 +117,24 @@ fun LoanCard(
         )
     }
 
+    val highlight = item.highlightInstallment
+    val displayAmount = highlight?.amount ?: loan.emiAmount
+    val dueLineText = when {
+        highlight != null -> stringResource(
+            R.string.card_due_date_format,
+            CalendarDateHelper.formatDisplayDate(highlight.dueDate)
+        )
+        else -> stringResource(
+            R.string.due_day_format,
+            CalendarDateHelper.formatOrdinalDay(loan.dueDay)
+        )
+    }
+
     Card(
         modifier = modifier
             .fillMaxWidth()
             .testTag("loan_card_${loan.id}")
-            .clickable(onClick = onEdit),
+            .clickable(onClick = onOpenDetails),
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLowest
@@ -131,7 +147,7 @@ fun LoanCard(
                 .fillMaxWidth()
                 .padding(16.dp)
         ) {
-            // Header: Category Icon + Loan Name + Status Badge + Overflow Menu
+            // Header: Category Icon + Loan Name + Mode Tag + Status Badge + Overflow Menu
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.Top
@@ -154,14 +170,33 @@ fun LoanCard(
                 Spacer(modifier = Modifier.width(12.dp))
 
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = loan.name,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(modifier = Modifier.height(3.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = loan.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer
+                        ) {
+                            Text(
+                                text = stringResource(
+                                    if (loan.isCustomSchedule) R.string.badge_custom else R.string.badge_fixed
+                                ),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
                             imageVector = Icons.Rounded.CalendarToday,
@@ -171,92 +206,101 @@ fun LoanCard(
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
-                            text = stringResource(
-                                R.string.due_day_format,
-                                CalendarDateHelper.formatOrdinalDay(loan.dueDay)
-                            ),
+                            text = if (highlight != null) {
+                                "#${highlight.installmentNumber} • $dueLineText"
+                            } else {
+                                dueLineText
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
 
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(6.dp))
 
-                Column(horizontalAlignment = Alignment.End) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = badgeBg,
-                            modifier = Modifier.testTag("loan_status_badge_${loan.id}")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = badgeBg,
+                        modifier = Modifier.testTag("loan_status_badge_${loan.id}")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(badgeFg)
-                                )
-                                Spacer(modifier = Modifier.width(5.dp))
-                                Text(
-                                    text = badgeText,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = badgeFg
-                                )
-                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(badgeFg)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = badgeText,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = badgeFg
+                            )
+                        }
+                    }
+
+                    Box {
+                        IconButton(
+                            onClick = { menuExpanded = true },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("loan_menu_${loan.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MoreVert,
+                                contentDescription = stringResource(R.string.cd_loan_options),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
 
-                        Box {
-                            IconButton(
-                                onClick = { menuExpanded = true },
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .testTag("loan_menu_${loan.id}")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.MoreVert,
-                                    contentDescription = stringResource(R.string.cd_loan_options),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-
-                            DropdownMenu(
-                                expanded = menuExpanded,
-                                onDismissRequest = { menuExpanded = false }
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.action_edit)) },
-                                    leadingIcon = {
-                                        Icon(Icons.Outlined.Edit, contentDescription = null)
-                                    },
-                                    onClick = {
-                                        menuExpanded = false
-                                        onEdit()
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = stringResource(R.string.action_delete),
-                                            color = MaterialTheme.colorScheme.error
-                                        )
-                                    },
-                                    leadingIcon = {
-                                        Icon(
-                                            Icons.Outlined.Delete,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.error
-                                        )
-                                    },
-                                    onClick = {
-                                        menuExpanded = false
-                                        onDelete()
-                                    }
-                                )
-                            }
+                        DropdownMenu(
+                            expanded = menuExpanded,
+                            onDismissRequest = { menuExpanded = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.details_title)) },
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.CalendarToday, contentDescription = null)
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onOpenDetails()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.action_edit)) },
+                                leadingIcon = {
+                                    Icon(Icons.Outlined.Edit, contentDescription = null)
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onEdit()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = stringResource(R.string.action_delete),
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Outlined.Delete,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onDelete()
+                                }
+                            )
                         }
                     }
                 }
@@ -264,7 +308,7 @@ fun LoanCard(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // EMI Amount & Balance Breakdown Panel
+            // Current / Next Installment Amount & Exact Unpaid Balance Panel
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -279,13 +323,13 @@ fun LoanCard(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Monthly EMI",
+                            text = stringResource(R.string.card_next_emi_label),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = InrFormatter.format(loan.emiAmount),
+                            text = InrFormatter.format(displayAmount),
                             style = MaterialTheme.typography.titleLarge.copy(
                                 fontFamily = JetBrainsMonoFontFamily,
                                 fontWeight = FontWeight.Bold
@@ -337,8 +381,8 @@ fun LoanCard(
                 Text(
                     text = stringResource(
                         R.string.installment_progress_format,
-                        loan.paidInstallments,
-                        loan.totalInstallments
+                        item.paidInstallmentsCount,
+                        item.totalInstallmentsCount
                     ),
                     style = MaterialTheme.typography.labelLarge.copy(
                         fontFamily = JetBrainsMonoFontFamily
@@ -380,8 +424,8 @@ fun LoanCard(
                 strokeCap = StrokeCap.Round
             )
 
-            // Optional Start Date & Notes row
-            if (loan.startDate.isNotBlank() || loan.notes.isNotBlank()) {
+            // Optional Notes row
+            if (loan.notes.isNotBlank()) {
                 Spacer(modifier = Modifier.height(10.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -394,12 +438,8 @@ fun LoanCard(
                         modifier = Modifier.size(14.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    val metaText = buildList {
-                        if (loan.startDate.isNotBlank()) add("Started ${loan.startDate}")
-                        if (loan.notes.isNotBlank()) add(loan.notes)
-                    }.joinToString("  •  ")
                     Text(
-                        text = metaText,
+                        text = loan.notes,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 2,
@@ -409,15 +449,17 @@ fun LoanCard(
             }
 
             // Quick Action Footer (Mark Paid / Undo / Completed Stamp)
-            if (item.canMarkPaid || item.canUndoPaid || item.isCompleted) {
+            val pendingTarget = item.actionablePendingInstallment
+            val undoTarget = item.actionableUndoInstallment
+            if (pendingTarget != null || undoTarget != null || item.isCompleted) {
                 Spacer(modifier = Modifier.height(14.dp))
                 HorizontalDivider(color = ledgerColors.cardBorder.copy(alpha = 0.7f))
                 Spacer(modifier = Modifier.height(12.dp))
 
                 when {
-                    item.canMarkPaid -> {
+                    pendingTarget != null -> {
                         Button(
-                            onClick = onMarkPaid,
+                            onClick = { onMarkInstallmentPaid(pendingTarget) },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(48.dp)
@@ -436,15 +478,15 @@ fun LoanCard(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = stringResource(R.string.action_mark_paid),
+                                text = "${stringResource(R.string.action_mark_paid)}  •  ${InrFormatter.format(pendingTarget.amount)}",
                                 style = MaterialTheme.typography.labelLarge
                             )
                         }
                     }
 
-                    item.canUndoPaid -> {
+                    undoTarget != null -> {
                         OutlinedButton(
-                            onClick = onUndoPaid,
+                            onClick = { onUndoInstallmentPaid(undoTarget) },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(48.dp)
@@ -480,7 +522,7 @@ fun LoanCard(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "All ${loan.totalInstallments} installments paid (${InrFormatter.format(item.totalLoanValue)})",
+                                text = "All ${item.totalInstallmentsCount} installments paid (${InrFormatter.format(item.totalLoanValue)})",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = ledgerColors.completedBadgeFg
                             )

@@ -76,6 +76,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.local.InstallmentEntity
 import com.example.data.local.LoanEntity
 import com.example.domain.LoanFilter
 import com.example.domain.LoanUiItem
@@ -91,9 +92,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Primary Home/Dashboard screen for EMI Ledger.
- * Displays the Monthly EMI Summary Banner, status filter chips,
- * responsive loan cards list, Add/Edit bottom sheet, and offline Backup/Restore.
+ * Primary Home/Dashboard screen for EMI Ledger, hosting both the main dashboard
+ * and navigation into the Loan Details / Schedule view when a loan card is tapped.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -107,8 +107,10 @@ fun LoanDashboardScreen(
     val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
+    var selectedLoanId by remember { mutableStateOf<Long?>(null) }
     var showAddEditSheet by remember { mutableStateOf(false) }
     var editingLoan by remember { mutableStateOf<LoanEntity?>(null) }
+    var editingInstallments by remember { mutableStateOf<List<InstallmentEntity>>(emptyList()) }
     var loanPendingDelete by remember { mutableStateOf<LoanEntity?>(null) }
     var showBackupSheet by remember { mutableStateOf(false) }
     var pendingImportReplaceMode by remember { mutableStateOf(false) }
@@ -196,20 +198,33 @@ fun LoanDashboardScreen(
                     val result = snackbarHostState.showSnackbar(
                         message = context.getString(
                             R.string.snackbar_marked_paid,
-                            event.loan.name,
-                            event.monthLabel
+                            event.loanName,
+                            event.dueLabel
                         ),
                         actionLabel = context.getString(R.string.snackbar_undo),
                         duration = SnackbarDuration.Short
                     )
                     if (result == SnackbarResult.ActionPerformed) {
-                        viewModel.undoLoanPaid(event.loan)
+                        viewModel.undoInstallmentPaid(event.loanName, event.installment)
                     }
                 }
 
                 is LoanUiEvent.MarkedPending -> {
                     snackbarHostState.showSnackbar(
-                        message = context.getString(R.string.snackbar_marked_pending, event.loanName),
+                        message = context.getString(
+                            R.string.snackbar_marked_pending,
+                            "${event.loanName} #${event.installmentNumber}"
+                        ),
+                        duration = SnackbarDuration.Short
+                    )
+                }
+
+                is LoanUiEvent.InstallmentUpdated -> {
+                    snackbarHostState.showSnackbar(
+                        message = context.getString(
+                            R.string.snackbar_installment_updated,
+                            event.installmentNumber
+                        ),
                         duration = SnackbarDuration.Short
                     )
                 }
@@ -259,180 +274,222 @@ fun LoanDashboardScreen(
         }
     }
 
-    Scaffold(
-        modifier = modifier.fillMaxSize(),
-        containerColor = MaterialTheme.colorScheme.background,
-        contentWindowInsets = WindowInsets.safeDrawing,
-        topBar = {
-            CenterAlignedTopAppBar(
-                title = {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            text = stringResource(R.string.app_name),
-                            style = MaterialTheme.typography.titleLarge,
-                            color = MaterialTheme.colorScheme.onBackground
-                        )
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Outlined.CloudOff,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(12.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
+    val selectedLoanItem = selectedLoanId?.let { id ->
+        uiState.allLoans.firstOrNull { it.entity.id == id }
+    }
+
+    if (selectedLoanItem != null) {
+        LoanDetailsScreen(
+            item = selectedLoanItem,
+            currentYearMonth = uiState.summary.yearMonth,
+            snackbarHostState = snackbarHostState,
+            onBack = { selectedLoanId = null },
+            onEditLoan = {
+                editingLoan = selectedLoanItem.entity
+                editingInstallments = selectedLoanItem.installments
+                showAddEditSheet = true
+            },
+            onDeleteLoan = {
+                loanPendingDelete = selectedLoanItem.entity
+            },
+            onToggleInstallmentPaid = { installment ->
+                viewModel.toggleInstallmentPaid(selectedLoanItem.entity.name, installment)
+            },
+            onSaveEditedInstallment = { updated ->
+                viewModel.updateSingleInstallment(updated)
+            },
+            modifier = modifier
+        )
+    } else {
+        Scaffold(
+            modifier = modifier.fillMaxSize(),
+            containerColor = MaterialTheme.colorScheme.background,
+            contentWindowInsets = WindowInsets.safeDrawing,
+            topBar = {
+                CenterAlignedTopAppBar(
+                    title = {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Text(
-                                text = stringResource(R.string.app_subtitle),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                text = stringResource(R.string.app_name),
+                                style = MaterialTheme.typography.titleLarge,
+                                color = MaterialTheme.colorScheme.onBackground
                             )
-                        }
-                    }
-                },
-                actions = {
-                    IconButton(
-                        onClick = { showBackupSheet = true },
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("backup_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Backup,
-                            contentDescription = stringResource(R.string.cd_backup_restore),
-                            tint = MaterialTheme.colorScheme.onBackground
-                        )
-                    }
-                },
-                colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background
-                )
-            )
-        },
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-        floatingActionButton = {
-            ExtendedFloatingActionButton(
-                onClick = {
-                    editingLoan = null
-                    showAddEditSheet = true
-                },
-                icon = {
-                    Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = null
-                    )
-                },
-                text = {
-                    Text(
-                        text = stringResource(R.string.action_add_loan),
-                        style = MaterialTheme.typography.labelLarge
-                    )
-                },
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.testTag("add_loan_fab")
-            )
-        }
-    ) { innerPadding ->
-        BoxWithConstraints(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-            contentAlignment = Alignment.TopCenter
-        ) {
-            val isWideLayout = maxWidth >= 680.dp
-
-            if (uiState.isLoading) {
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-                }
-            } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .widthIn(max = 920.dp),
-                    contentPadding = PaddingValues(
-                        start = 16.dp,
-                        end = 16.dp,
-                        top = 8.dp,
-                        bottom = 96.dp
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    // 1. Monthly EMI Summary Banner
-                    item(key = "summary_banner") {
-                        MonthlySummaryBanner(summary = uiState.summary)
-                    }
-
-                    // 2. Filter Chip Bar
-                    item(key = "filter_bar") {
-                        FilterChipsRow(
-                            selectedFilter = uiState.selectedFilter,
-                            summary = uiState.summary,
-                            onSelectFilter = viewModel::selectFilter
-                        )
-                    }
-
-                    // 3. Loan List or Empty State
-                    if (uiState.visibleLoans.isEmpty()) {
-                        item(key = "empty_state") {
-                            EmptyLoansState(
-                                filter = uiState.selectedFilter,
-                                hasAnyLoans = uiState.allLoans.isNotEmpty(),
-                                onAddLoanClick = {
-                                    editingLoan = null
-                                    showAddEditSheet = true
-                                }
-                            )
-                        }
-                    } else if (isWideLayout) {
-                        val rows = uiState.visibleLoans.chunked(2)
-                        items(
-                            items = rows,
-                            key = { pair -> pair.joinToString("_") { it.entity.id.toString() } }
-                        ) { rowItems ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .animateItem(),
-                                horizontalArrangement = Arrangement.spacedBy(14.dp)
-                            ) {
-                                rowItems.forEach { item ->
-                                    LoanCard(
-                                        item = item,
-                                        onMarkPaid = { viewModel.markLoanPaid(item.entity) },
-                                        onUndoPaid = { viewModel.undoLoanPaid(item.entity) },
-                                        onEdit = {
-                                            editingLoan = item.entity
-                                            showAddEditSheet = true
-                                        },
-                                        onDelete = { loanPendingDelete = item.entity },
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                                if (rowItems.size == 1) {
-                                    Spacer(modifier = Modifier.weight(1f))
-                                }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Outlined.CloudOff,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = stringResource(R.string.app_subtitle),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
-                    } else {
-                        items(
-                            items = uiState.visibleLoans,
-                            key = { it.entity.id }
-                        ) { item: LoanUiItem ->
-                            LoanCard(
-                                item = item,
-                                onMarkPaid = { viewModel.markLoanPaid(item.entity) },
-                                onUndoPaid = { viewModel.undoLoanPaid(item.entity) },
-                                onEdit = {
-                                    editingLoan = item.entity
-                                    showAddEditSheet = true
-                                },
-                                onDelete = { loanPendingDelete = item.entity },
-                                modifier = Modifier.animateItem()
+                    },
+                    actions = {
+                        IconButton(
+                            onClick = { showBackupSheet = true },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("backup_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Backup,
+                                contentDescription = stringResource(R.string.cd_backup_restore),
+                                tint = MaterialTheme.colorScheme.onBackground
                             )
+                        }
+                    },
+                    colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.background
+                    )
+                )
+            },
+            snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+            floatingActionButton = {
+                ExtendedFloatingActionButton(
+                    onClick = {
+                        editingLoan = null
+                        editingInstallments = emptyList()
+                        showAddEditSheet = true
+                    },
+                    icon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = null
+                        )
+                    },
+                    text = {
+                        Text(
+                            text = stringResource(R.string.action_add_loan),
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    },
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.testTag("add_loan_fab")
+                )
+            }
+        ) { innerPadding ->
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                val isWideLayout = maxWidth >= 680.dp
+
+                if (uiState.isLoading) {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .widthIn(max = 920.dp),
+                        contentPadding = PaddingValues(
+                            start = 16.dp,
+                            end = 16.dp,
+                            top = 8.dp,
+                            bottom = 96.dp
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        // 1. Monthly EMI Summary Banner
+                        item(key = "summary_banner") {
+                            MonthlySummaryBanner(summary = uiState.summary)
+                        }
+
+                        // 2. Filter Chip Bar
+                        item(key = "filter_bar") {
+                            FilterChipsRow(
+                                selectedFilter = uiState.selectedFilter,
+                                summary = uiState.summary,
+                                onSelectFilter = viewModel::selectFilter
+                            )
+                        }
+
+                        // 3. Loan List or Empty State
+                        if (uiState.visibleLoans.isEmpty()) {
+                            item(key = "empty_state") {
+                                EmptyLoansState(
+                                    filter = uiState.selectedFilter,
+                                    hasAnyLoans = uiState.allLoans.isNotEmpty(),
+                                    onAddLoanClick = {
+                                        editingLoan = null
+                                        editingInstallments = emptyList()
+                                        showAddEditSheet = true
+                                    }
+                                )
+                            }
+                        } else if (isWideLayout) {
+                            val rows = uiState.visibleLoans.chunked(2)
+                            items(
+                                items = rows,
+                                key = { pair -> pair.joinToString("_") { it.entity.id.toString() } }
+                            ) { rowItems ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .animateItem(),
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                ) {
+                                    rowItems.forEach { item ->
+                                        LoanCard(
+                                            item = item,
+                                            onOpenDetails = { selectedLoanId = item.entity.id },
+                                            onMarkInstallmentPaid = { inst ->
+                                                viewModel.markInstallmentPaid(item.entity.name, inst)
+                                            },
+                                            onUndoInstallmentPaid = { inst ->
+                                                viewModel.undoInstallmentPaid(item.entity.name, inst)
+                                            },
+                                            onEdit = {
+                                                editingLoan = item.entity
+                                                editingInstallments = item.installments
+                                                showAddEditSheet = true
+                                            },
+                                            onDelete = { loanPendingDelete = item.entity },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                    if (rowItems.size == 1) {
+                                        Spacer(modifier = Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        } else {
+                            items(
+                                items = uiState.visibleLoans,
+                                key = { it.entity.id }
+                            ) { item: LoanUiItem ->
+                                LoanCard(
+                                    item = item,
+                                    onOpenDetails = { selectedLoanId = item.entity.id },
+                                    onMarkInstallmentPaid = { inst ->
+                                        viewModel.markInstallmentPaid(item.entity.name, inst)
+                                    },
+                                    onUndoInstallmentPaid = { inst ->
+                                        viewModel.undoInstallmentPaid(item.entity.name, inst)
+                                    },
+                                    onEdit = {
+                                        editingLoan = item.entity
+                                        editingInstallments = item.installments
+                                        showAddEditSheet = true
+                                    },
+                                    onDelete = { loanPendingDelete = item.entity },
+                                    modifier = Modifier.animateItem()
+                                )
+                            }
                         }
                     }
                 }
@@ -444,18 +501,22 @@ fun LoanDashboardScreen(
     if (showAddEditSheet) {
         AddEditLoanSheet(
             existingLoan = editingLoan,
+            existingInstallments = editingInstallments,
             onDismiss = {
                 showAddEditSheet = false
                 editingLoan = null
+                editingInstallments = emptyList()
             },
             onSave = { input ->
                 viewModel.saveLoan(input)
                 showAddEditSheet = false
                 editingLoan = null
+                editingInstallments = emptyList()
             },
             onRequestDelete = { loan ->
                 showAddEditSheet = false
                 editingLoan = null
+                editingInstallments = emptyList()
                 loanPendingDelete = loan
             }
         )
@@ -473,6 +534,9 @@ fun LoanDashboardScreen(
             confirmButton = {
                 Button(
                     onClick = {
+                        if (selectedLoanId == deleteTarget.id) {
+                            selectedLoanId = null
+                        }
                         viewModel.deleteLoan(deleteTarget)
                         loanPendingDelete = null
                     },

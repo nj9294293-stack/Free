@@ -1,98 +1,156 @@
 package com.example
 
+import com.example.data.local.InstallmentEntity
 import com.example.data.local.LoanDao
 import com.example.data.local.LoanEntity
+import com.example.data.local.LoanWithInstallments
 import com.example.data.repository.LoanRepository
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 private class FakeLoanDao : LoanDao {
-    private val items = MutableStateFlow<List<LoanEntity>>(emptyList())
-    private var nextId = 1L
+    private val loans = MutableStateFlow<List<LoanEntity>>(emptyList())
+    private val installments = MutableStateFlow<List<InstallmentEntity>>(emptyList())
+    private var nextLoanId = 1L
+    private var nextInstallmentId = 1L
 
-    override fun getAllLoans(): Flow<List<LoanEntity>> = items
+    override fun getAllLoansWithInstallments(): Flow<List<LoanWithInstallments>> =
+        combine(loans, installments) { l, i ->
+            l.map { loan -> LoanWithInstallments(loan, i.filter { it.loanId == loan.id }) }
+        }
 
-    override suspend fun getAllLoansOnce(): List<LoanEntity> = items.value
+    override suspend fun getAllLoansWithInstallmentsOnce(): List<LoanWithInstallments> =
+        loans.value.map { loan ->
+            LoanWithInstallments(loan, installments.value.filter { it.loanId == loan.id })
+        }
 
-    override suspend fun getLoanById(id: Long): LoanEntity? = items.value.find { it.id == id }
+    override fun observeLoanWithInstallments(loanId: Long): Flow<LoanWithInstallments?> =
+        getAllLoansWithInstallments().map { list -> list.firstOrNull { it.loan.id == loanId } }
+
+    override suspend fun getLoanWithInstallmentsById(loanId: Long): LoanWithInstallments? =
+        getAllLoansWithInstallmentsOnce().firstOrNull { it.loan.id == loanId }
 
     override suspend fun insertLoan(loan: LoanEntity): Long {
-        val assignedId = if (loan.id == 0L) nextId++ else loan.id
+        val assignedId = if (loan.id == 0L) nextLoanId++ else loan.id
         val record = loan.copy(id = assignedId)
-        items.value = items.value.filterNot { it.id == assignedId } + record
+        loans.value = loans.value.filterNot { it.id == assignedId } + record
         return assignedId
     }
 
-    override suspend fun insertLoans(loans: List<LoanEntity>) {
-        loans.forEach { insertLoan(it) }
-    }
-
     override suspend fun updateLoan(loan: LoanEntity) {
-        items.value = items.value.map { if (it.id == loan.id) loan else it }
+        loans.value = loans.value.map { if (it.id == loan.id) loan else it }
     }
 
     override suspend fun deleteLoan(loan: LoanEntity) {
-        items.value = items.value.filterNot { it.id == loan.id }
-    }
-
-    override suspend fun deleteLoanById(id: Long) {
-        items.value = items.value.filterNot { it.id == id }
+        loans.value = loans.value.filterNot { it.id == loan.id }
+        installments.value = installments.value.filterNot { it.loanId == loan.id }
     }
 
     override suspend fun deleteAllLoans() {
-        items.value = emptyList()
+        loans.value = emptyList()
+        installments.value = emptyList()
     }
+
+    override suspend fun insertInstallments(installments: List<InstallmentEntity>) {
+        val assigned = installments.map { inst ->
+            val id = if (inst.id == 0L) nextInstallmentId++ else inst.id
+            inst.copy(id = id)
+        }
+        this.installments.value = this.installments.value + assigned
+    }
+
+    override suspend fun updateInstallment(installment: InstallmentEntity) {
+        installments.value = installments.value.map {
+            if (it.id == installment.id) installment else it
+        }
+    }
+
+    override suspend fun deleteInstallmentsForLoan(loanId: Long) {
+        installments.value = installments.value.filterNot { it.loanId == loanId }
+    }
+
+    override suspend fun getInstallmentsForLoan(loanId: Long): List<InstallmentEntity> =
+        installments.value.filter { it.loanId == loanId }
 }
 
 class LoanRepositoryTest {
 
     @Test
-    fun markPaidAndUndo_updatesInstallmentsAndMonthlyStatusCorrectly() = runTest {
+    fun variableSchedule_togglePaidAndEditInstallmentSyncsParentAccurately() = runTest {
         val repo = LoanRepository(FakeLoanDao())
-        val id = repo.addLoan(
-            LoanEntity(
-                name = "Bike EMI",
-                emiAmount = 4200.0,
-                dueDay = 12,
-                totalInstallments = 12,
-                paidInstallments = 11
+        val loanId = repo.addLoanWithInstallments(
+            loan = LoanEntity(
+                name = "Custom Appliance Plan",
+                emiAmount = 4000.0,
+                dueDay = 5,
+                totalInstallments = 3,
+                isCustomSchedule = true
+            ),
+            installments = listOf(
+                InstallmentEntity(loanId = 0, installmentNumber = 1, dueDate = "2026-12-05", amount = 4000.0, isPaid = false),
+                InstallmentEntity(loanId = 0, installmentNumber = 2, dueDate = "2027-01-05", amount = 6500.0, isPaid = false),
+                InstallmentEntity(loanId = 0, installmentNumber = 3, dueDate = "2027-02-05", amount = 9000.0, isPaid = false)
             )
         )
 
-        val initial = repo.allLoans.first().single { it.id == id }
-        val paid = repo.markPaidForMonth(initial, "2026-12")!!
-        assertEquals(12, paid.paidInstallments)
-        assertEquals("2026-12", paid.lastPaidYearMonth)
+        val saved = repo.allLoansWithInstallments.first().single { it.loan.id == loanId }
+        assertEquals(3, saved.sortedInstallments.size)
+        assertTrue(saved.loan.isCustomSchedule)
 
-        // Marking paid again when already completed should be a no-op
-        assertNull(repo.markPaidForMonth(paid, "2026-12"))
+        // Mark installment #1 paid
+        val firstInst = saved.sortedInstallments[0]
+        repo.setInstallmentPaid(firstInst, isPaid = true, paidDateIso = "2026-12-05")
+        val afterPay = repo.allLoansWithInstallments.first().single { it.loan.id == loanId }
+        assertEquals(1, afterPay.loan.paidInstallments)
+        assertTrue(afterPay.sortedInstallments[0].isPaid)
 
-        // Undoing reverts back to 11/12 and Pending
-        val undone = repo.undoPaidForMonth(paid, "2026-12")!!
-        assertEquals(11, undone.paidInstallments)
-        assertNull(undone.lastPaidYearMonth)
+        // Edit installment #2 amount & due date
+        val secondInst = afterPay.sortedInstallments[1]
+        repo.updateSingleInstallment(
+            secondInst.copy(amount = 7200.0, dueDate = "2027-01-12")
+        )
+        val afterEdit = repo.allLoansWithInstallments.first().single { it.loan.id == loanId }
+        assertEquals(7200.0, afterEdit.sortedInstallments[1].amount, 0.01)
+        assertEquals("2027-01-12", afterEdit.sortedInstallments[1].dueDate)
+
+        // Undo installment #1 paid
+        repo.setInstallmentPaid(afterEdit.sortedInstallments[0], isPaid = false)
+        val afterUndo = repo.allLoansWithInstallments.first().single { it.loan.id == loanId }
+        assertEquals(0, afterUndo.loan.paidInstallments)
+        assertFalse(afterUndo.sortedInstallments[0].isPaid)
     }
 
     @Test
-    fun replaceAndMergeImport_persistLoansProperly() = runTest {
+    fun replaceAndMergeImport_persistLoansAndInstallmentsProperly() = runTest {
         val repo = LoanRepository(FakeLoanDao())
-        repo.addLoan(LoanEntity(name = "Existing Loan", emiAmount = 5000.0, dueDay = 5, totalInstallments = 12))
+        repo.addLoanWithInstallments(
+            LoanEntity(name = "Existing Loan", emiAmount = 5000.0, dueDay = 5, totalInstallments = 2),
+            emptyList()
+        )
 
         repo.importLoansMerge(
-            listOf(LoanEntity(name = "Merged Loan", emiAmount = 8000.0, dueDay = 10, totalInstallments = 24))
+            listOf(
+                LoanEntity(name = "Merged Loan", emiAmount = 8000.0, dueDay = 10, totalInstallments = 3) to emptyList()
+            )
         )
         assertEquals(2, repo.getAllLoansSnapshot().size)
 
         repo.replaceAllLoans(
-            listOf(LoanEntity(name = "Restored Loan", emiAmount = 15000.0, dueDay = 1, totalInstallments = 36))
+            listOf(
+                LoanEntity(name = "Restored Loan", emiAmount = 15000.0, dueDay = 1, totalInstallments = 4) to emptyList()
+            )
         )
         val snapshot = repo.getAllLoansSnapshot()
         assertEquals(1, snapshot.size)
-        assertEquals("Restored Loan", snapshot.first().name)
+        assertEquals("Restored Loan", snapshot.first().loan.name)
+        assertEquals(4, snapshot.first().sortedInstallments.size)
     }
 }

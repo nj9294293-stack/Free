@@ -10,25 +10,29 @@ import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
 /**
- * Data Access Object for reactive and transactional Loan operations in Room.
+ * Data Access Object for reactive and transactional Loan & Installment operations in Room.
  */
 @Dao
 interface LoanDao {
 
+    @Transaction
     @Query("SELECT * FROM loans ORDER BY dueDay ASC, createdAt DESC")
-    fun getAllLoans(): Flow<List<LoanEntity>>
+    fun getAllLoansWithInstallments(): Flow<List<LoanWithInstallments>>
 
+    @Transaction
     @Query("SELECT * FROM loans ORDER BY dueDay ASC, createdAt DESC")
-    suspend fun getAllLoansOnce(): List<LoanEntity>
+    suspend fun getAllLoansWithInstallmentsOnce(): List<LoanWithInstallments>
 
-    @Query("SELECT * FROM loans WHERE id = :id")
-    suspend fun getLoanById(id: Long): LoanEntity?
+    @Transaction
+    @Query("SELECT * FROM loans WHERE id = :loanId")
+    fun observeLoanWithInstallments(loanId: Long): Flow<LoanWithInstallments?>
+
+    @Transaction
+    @Query("SELECT * FROM loans WHERE id = :loanId")
+    suspend fun getLoanWithInstallmentsById(loanId: Long): LoanWithInstallments?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertLoan(loan: LoanEntity): Long
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertLoans(loans: List<LoanEntity>)
 
     @Update
     suspend fun updateLoan(loan: LoanEntity)
@@ -36,15 +40,62 @@ interface LoanDao {
     @Delete
     suspend fun deleteLoan(loan: LoanEntity)
 
-    @Query("DELETE FROM loans WHERE id = :id")
-    suspend fun deleteLoanById(id: Long)
-
     @Query("DELETE FROM loans")
     suspend fun deleteAllLoans()
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertInstallments(installments: List<InstallmentEntity>)
+
+    @Update
+    suspend fun updateInstallment(installment: InstallmentEntity)
+
+    @Query("DELETE FROM installments WHERE loanId = :loanId")
+    suspend fun deleteInstallmentsForLoan(loanId: Long)
+
+    @Query("SELECT * FROM installments WHERE loanId = :loanId ORDER BY installmentNumber ASC, dueDate ASC")
+    suspend fun getInstallmentsForLoan(loanId: Long): List<InstallmentEntity>
+
     @Transaction
-    suspend fun replaceAllLoans(loans: List<LoanEntity>) {
+    suspend fun insertLoanWithInstallments(
+        loan: LoanEntity,
+        installments: List<InstallmentEntity>
+    ): Long {
+        val insertedId = insertLoan(loan)
+        val boundInstallments = installments.mapIndexed { idx, inst ->
+            inst.copy(
+                id = 0L,
+                loanId = insertedId,
+                installmentNumber = idx + 1
+            )
+        }
+        insertInstallments(boundInstallments)
+        return insertedId
+    }
+
+    @Transaction
+    suspend fun updateLoanWithInstallments(
+        loan: LoanEntity,
+        installments: List<InstallmentEntity>
+    ) {
+        updateLoan(loan)
+        deleteInstallmentsForLoan(loan.id)
+        val boundInstallments = installments.mapIndexed { idx, inst ->
+            inst.copy(
+                id = 0L,
+                loanId = loan.id,
+                installmentNumber = idx + 1
+            )
+        }
+        insertInstallments(boundInstallments)
+    }
+
+    @Transaction
+    suspend fun replaceAllLoansWithInstallments(
+        entries: List<Pair<LoanEntity, List<InstallmentEntity>>>
+    ) {
         deleteAllLoans()
-        insertLoans(loans)
+        entries.forEach { (loan, installments) ->
+            insertLoanWithInstallments(loan, installments)
+        }
     }
 }

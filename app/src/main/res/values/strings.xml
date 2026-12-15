@@ -98,4 +98,36 @@
     <string name="empty_paid_subtitle">Tap “Mark Paid” on a pending loan once you complete its monthly installment.</string>
     <string name="empty_completed_title">No Completed Loans Yet</string>
     <string name="empty_completed_subtitle">Loans will appear here automatically once all installments are paid off.</string>
+
+    <!-- Fixed vs Custom / Variable EMI -->
+    <string name="schedule_mode_label">Repayment Schedule</string>
+    <string name="schedule_mode_fixed">Fixed EMI</string>
+    <string name="schedule_mode_custom">Custom / Variable</string>
+    <string name="badge_fixed">Fixed</string>
+    <string name="badge_custom">Custom</string>
+    <string name="card_due_date_format">Due %1$s</string>
+    <string name="card_paid_on_format">Paid on %1$s</string>
+    <string name="card_next_emi_label">Current / Next EMI</string>
+    <string name="card_view_schedule_hint">Tap card to view full schedule</string>
+    <string name="form_first_due_date_label">First Due Date *</string>
+    <string name="form_custom_schedule_title">Monthly Installment Schedule</string>
+    <string name="form_custom_installment_header">Installment #%1$d</string>
+    <string name="form_custom_amount_label">Amount (₹)</string>
+    <string name="form_custom_due_date_label">Due Date</string>
+    <string name="form_custom_paid_label">Paid</string>
+    <string name="form_apply_first_to_all">Copy #1 amount to all</string>
+    <string name="error_custom_rows_invalid">Check all installment amounts (&gt; 0) and dates</string>
+    <string name="error_date_invalid">Select a valid date (YYYY-MM-DD)</string>
+
+    <!-- Loan Details / Schedule Screen -->
+    <string name="details_title">Loan Schedule</string>
+    <string name="details_schedule_heading">Installment Schedule (%1$d)</string>
+    <string name="details_this_month_badge">This Month</string>
+    <string name="details_edit_installment_title">Edit Installment #%1$d</string>
+    <string name="details_mark_as_paid_switch">Mark as Paid</string>
+    <string name="details_save_installment">Save Changes</string>
+    <string name="snackbar_installment_updated">Installment #%1$d updated</string>
+    <string name="cd_navigate_back">Back to dashboard</string>
+    <string name="cd_pick_date">Pick date</string>
+    <string name="cd_edit_installment">Edit installment</string>
 </resources>
