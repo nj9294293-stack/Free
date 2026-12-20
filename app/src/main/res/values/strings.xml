@@ -130,4 +130,27 @@
     <string name="cd_navigate_back">Back to dashboard</string>
     <string name="cd_pick_date">Pick date</string>
     <string name="cd_edit_installment">Edit installment</string>
+
+    <!-- Month-by-Month Switcher & Forecast -->
+    <string name="tab_overview">Dashboard</string>
+    <string name="tab_forecast">Forecast</string>
+    <string name="month_jump_today">Today</string>
+    <string name="cd_previous_month">Previous month</string>
+    <string name="cd_next_month">Next month</string>
+    <string name="summary_no_emi_due">₹0 — No EMI due</string>
+    <string name="summary_paid_pending_line">Pending: %1$s  •  Paid: %2$s</string>
+    <string name="selected_month_dues_heading">Due in %1$s (%2$d)</string>
+    <string name="selected_month_no_dues">₹0 — No EMI due in %1$s</string>
+    <string name="selected_month_no_dues_hint">Switch months with the arrows above or add a loan.</string>
+    <string name="forecast_title">Monthly Forecast</string>
+    <string name="forecast_subtitle">Month-by-month total of all fixed and custom scheduled installments.</string>
+    <string name="forecast_emis_due_plural">%1$d EMIs due</string>
+    <string name="forecast_emis_due_single">1 EMI due</string>
+    <string name="forecast_empty_title">No Scheduled Forecast Yet</string>
+    <string name="forecast_empty_subtitle">Add a Fixed or Custom EMI loan to see your upcoming month-by-month repayment forecast.</string>
+    <string name="forecast_status_all_paid">All Paid</string>
+    <string name="forecast_status_partial">%1$d/%2$d Paid</string>
+    <string name="forecast_status_pending">Pending</string>
+    <string name="forecast_view_month">Open in Dashboard</string>
+    <string name="forecast_total_payable_label">Total Payable</string>
 </resources>

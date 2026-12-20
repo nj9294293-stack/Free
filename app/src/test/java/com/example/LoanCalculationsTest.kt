@@ -168,4 +168,60 @@ class LoanCalculationsTest {
         assertEquals(3, restoredInst.size)
         assertEquals("Auto-debit \"Primary\" account, branch #12", restoredLoan.notes)
     }
+
+    @Test
+    fun shiftYearMonth_navigatesAcrossYearBoundariesAccurately() {
+        assertEquals("2027-01", CalendarDateHelper.shiftYearMonth("2026-12", +1))
+        assertEquals("2026-11", CalendarDateHelper.shiftYearMonth("2026-12", -1))
+        assertEquals("2026-12", CalendarDateHelper.shiftYearMonth("2027-01", -1))
+        assertEquals("2027-03", CalendarDateHelper.shiftYearMonth("2026-12", +3))
+    }
+
+    @Test
+    fun monthlyForecast_groupsFixedAndVariableEmisAndSkipsEmptyMonths() {
+        val fixedLoan = LoanWithInstallments(
+            loan = LoanEntity(id = 1, name = "Car Loan", emiAmount = 10000.0, dueDay = 5, totalInstallments = 2),
+            installments = listOf(
+                InstallmentEntity(id = 1, loanId = 1, installmentNumber = 1, dueDate = "2026-12-05", amount = 10000.0, isPaid = true, paidDate = "2026-12-04"),
+                InstallmentEntity(id = 2, loanId = 1, installmentNumber = 2, dueDate = "2027-01-05", amount = 10000.0, isPaid = false)
+            )
+        )
+        // Variable loan skips February 2027 and has a larger installment in March 2027
+        val variableLoan = LoanWithInstallments(
+            loan = LoanEntity(id = 2, name = "Custom Plan", emiAmount = 4000.0, dueDay = 15, totalInstallments = 3, isCustomSchedule = true),
+            installments = listOf(
+                InstallmentEntity(id = 3, loanId = 2, installmentNumber = 1, dueDate = "2026-12-15", amount = 4000.0, isPaid = false),
+                InstallmentEntity(id = 4, loanId = 2, installmentNumber = 2, dueDate = "2027-01-15", amount = 6500.0, isPaid = false),
+                InstallmentEntity(id = 5, loanId = 2, installmentNumber = 3, dueDate = "2027-03-15", amount = 9000.0, isPaid = false)
+            )
+        )
+
+        val items = listOf(fixedLoan, variableLoan).map { LoanCalculator.toUiItem(it, "2026-12") }
+        val forecast = LoanCalculator.buildMonthlyForecast(items)
+
+        // February 2027 has no dues, so it must be skipped
+        assertEquals(listOf("2026-12", "2027-01", "2027-03"), forecast.map { it.yearMonth })
+
+        val dec = forecast[0]
+        assertEquals(14000.0, dec.totalPayable, 0.01)
+        assertEquals(10000.0, dec.paidAmount, 0.01)
+        assertEquals(4000.0, dec.pendingAmount, 0.01)
+        assertEquals(2, dec.totalInstallments)
+        assertEquals(1, dec.paidCount)
+        assertEquals(1, dec.pendingCount)
+        assertTrue(dec.isPartiallyPaid)
+
+        val jan = forecast[1]
+        assertEquals(16500.0, jan.totalPayable, 0.01)
+        assertEquals(2, jan.totalInstallments)
+        assertEquals(16500.0, jan.pendingAmount, 0.01)
+
+        val mar = forecast[2]
+        assertEquals(9000.0, mar.totalPayable, 0.01)
+        assertEquals(1, mar.totalInstallments)
+
+        // Empty month returns empty list via installmentsForMonth
+        assertTrue(LoanCalculator.installmentsForMonth(items, "2027-02").isEmpty())
+        assertEquals(2, LoanCalculator.installmentsForMonth(items, "2027-01").size)
+    }
 }

@@ -1,9 +1,11 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,11 +19,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -50,12 +55,17 @@ import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalLedgerColors
 
 /**
- * Top hero banner displaying the remaining EMI payable for the current calendar month,
- * along with pending, paid, and active loan counts and monthly settlement progress.
+ * Top hero banner featuring an interactive `< | Month Year | >` switcher
+ * (plus a quick `"Today"` jump-back button when browsing another month),
+ * exact Total Pending EMI, Total Paid EMI, progress bar, and loan counts.
  */
 @Composable
 fun MonthlySummaryBanner(
     summary: MonthlySummary,
+    isViewingCurrentMonth: Boolean,
+    onPreviousMonth: () -> Unit,
+    onNextMonth: () -> Unit,
+    onJumpToToday: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val ledgerColors = LocalLedgerColors.current
@@ -80,7 +90,6 @@ fun MonthlySummaryBanner(
             .clip(RoundedCornerShape(24.dp))
             .background(gradientBrush)
             .drawBehind {
-                // Subtle architectural arcs for atmospheric fintech depth
                 drawCircle(
                     color = Color.White.copy(alpha = 0.06f),
                     radius = size.maxDimension * 0.45f,
@@ -98,12 +107,77 @@ fun MonthlySummaryBanner(
                     center = Offset(size.width * 0.08f, size.height * 1.05f)
                 )
             }
-            .padding(20.dp)
+            .padding(horizontal = 16.dp, vertical = 16.dp)
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Top label & active month pill
+            // Interactive Month Switcher Bar: <  |  Month Year  |  >
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = ledgerColors.heroChipBackground,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    IconButton(
+                        onClick = onPreviousMonth,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("month_prev_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                            contentDescription = stringResource(R.string.cd_previous_month),
+                            tint = ledgerColors.heroOnSurface
+                        )
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CalendarMonth,
+                            contentDescription = null,
+                            tint = ledgerColors.heroGoldAccent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = summary.monthLabel,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = ledgerColors.heroOnSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("selected_month_label")
+                        )
+                    }
+
+                    IconButton(
+                        onClick = onNextMonth,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("month_next_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = stringResource(R.string.cd_next_month),
+                            tint = ledgerColors.heroOnSurface
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Label Row + optional "Today" jump-back pill
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -113,43 +187,53 @@ fun MonthlySummaryBanner(
                     color = ledgerColors.heroOnSurfaceMuted
                 )
 
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = ledgerColors.heroChipBackground
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                AnimatedVisibility(visible = !isViewingCurrentMonth) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = ledgerColors.heroGoldAccent,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .clickable(onClick = onJumpToToday)
+                            .testTag("month_jump_today_button")
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.CalendarMonth,
-                            contentDescription = null,
-                            tint = ledgerColors.heroGoldAccent,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(modifier = Modifier.width(5.dp))
                         Text(
-                            text = summary.monthLabel,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = ledgerColors.heroOnSurface
+                            text = stringResource(R.string.month_jump_today),
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = Color(0xFF1A1A1A),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                         )
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
-            // Hero Remaining Payable INR Amount
+            // Hero Remaining Pending EMI Amount for selected month
             Text(
-                text = InrFormatter.format(summary.pendingEmiTotal),
-                style = MaterialTheme.typography.displaySmall,
+                text = if (summary.totalMonthlyObligation == 0.0) {
+                    stringResource(R.string.summary_no_emi_due)
+                } else {
+                    InrFormatter.format(summary.pendingEmiTotal)
+                },
+                style = if (summary.totalMonthlyObligation == 0.0) {
+                    MaterialTheme.typography.headlineMedium.copy(
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontWeight = FontWeight.Bold
+                    )
+                } else {
+                    MaterialTheme.typography.displaySmall
+                },
                 color = ledgerColors.heroOnSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.testTag("summary_pending_total")
+                modifier = Modifier
+                    .padding(horizontal = 4.dp)
+                    .testTag("summary_pending_total")
             )
 
-            // Settled subtitle or monthly obligation progress
+            // Paid vs Total monthly breakdown + progress indicator
             Spacer(modifier = Modifier.height(6.dp))
             if (summary.totalMonthlyObligation > 0.0) {
                 Text(
@@ -159,34 +243,32 @@ fun MonthlySummaryBanner(
                         InrFormatter.format(summary.totalMonthlyObligation)
                     ),
                     style = MaterialTheme.typography.bodySmall,
-                    color = ledgerColors.heroOnSurfaceMuted
+                    color = ledgerColors.heroOnSurfaceMuted,
+                    modifier = Modifier.padding(horizontal = 4.dp)
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 LinearProgressIndicator(
                     progress = { animatedProgress },
                     modifier = Modifier
                         .fillMaxWidth()
+                        .padding(horizontal = 4.dp)
                         .height(6.dp)
                         .clip(RoundedCornerShape(50)),
                     color = ledgerColors.heroGoldAccent,
                     trackColor = Color.White.copy(alpha = 0.18f),
                     strokeCap = StrokeCap.Round
                 )
-            } else if (summary.totalLoanCount > 0 && summary.pendingCount == 0) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Rounded.CheckCircle,
-                        contentDescription = null,
-                        tint = ledgerColors.heroGoldAccent,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = stringResource(R.string.summary_all_settled, summary.monthLabel),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = ledgerColors.heroOnSurfaceMuted
-                    )
-                }
+            } else {
+                Text(
+                    text = stringResource(
+                        R.string.summary_paid_pending_line,
+                        InrFormatter.format(0.0),
+                        InrFormatter.format(0.0)
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ledgerColors.heroOnSurfaceMuted,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
             }
 
             Spacer(modifier = Modifier.height(16.dp))

@@ -94,6 +94,36 @@ data class MonthlySummary(
 )
 
 /**
+ * Single installment paired with parent loan metadata for rendering inside
+ * the selected-month due list and the expandable Monthly Forecast cards.
+ */
+data class ScheduledInstallmentEntry(
+    val loanId: Long,
+    val loanName: String,
+    val isCustomSchedule: Boolean,
+    val installment: InstallmentEntity
+)
+
+/**
+ * Aggregated monthly forecast group covering all scheduled installments
+ * whose `dueDate` falls in [yearMonth].
+ */
+data class MonthlyForecastGroup(
+    val yearMonth: String,
+    val monthLabel: String,
+    val totalPayable: Double,
+    val paidAmount: Double,
+    val pendingAmount: Double,
+    val totalInstallments: Int,
+    val paidCount: Int,
+    val pendingCount: Int,
+    val entries: List<ScheduledInstallmentEntry>
+) {
+    val isAllPaid: Boolean get() = totalInstallments > 0 && pendingCount == 0
+    val isPartiallyPaid: Boolean get() = paidCount > 0 && pendingCount > 0
+}
+
+/**
  * Domain calculation utilities for Fixed and Custom/Variable EMI schedules.
  */
 object LoanCalculator {
@@ -290,6 +320,79 @@ object LoanCalculator {
                 .thenBy { it.entity.name.lowercase(Locale.ROOT) }
         )
     }
+
+    /**
+     * Returns all individual installments (across Fixed and Custom loans) whose
+     * `dueDate` falls in [yearMonth], ordered chronologically by due date.
+     */
+    fun installmentsForMonth(
+        items: List<LoanUiItem>,
+        yearMonth: String
+    ): List<ScheduledInstallmentEntry> {
+        return items.flatMap { item ->
+            item.installments
+                .filter { CalendarDateHelper.yearMonthOf(it.dueDate) == yearMonth }
+                .map { inst ->
+                    ScheduledInstallmentEntry(
+                        loanId = item.entity.id,
+                        loanName = item.entity.name,
+                        isCustomSchedule = item.entity.isCustomSchedule,
+                        installment = inst
+                    )
+                }
+        }.sortedWith(
+            compareBy<ScheduledInstallmentEntry> { it.installment.isPaid }
+                .thenBy { it.installment.dueDate }
+                .thenBy { it.loanName.lowercase(Locale.ROOT) }
+                .thenBy { it.installment.installmentNumber }
+        )
+    }
+
+    /**
+     * Groups all scheduled installments across every loan by `YearMonth` ("YYYY-MM"),
+     * skipping empty months and computing exact total, paid, and pending amounts.
+     */
+    fun buildMonthlyForecast(items: List<LoanUiItem>): List<MonthlyForecastGroup> {
+        val grouped = items.flatMap { item ->
+            item.installments.mapNotNull { inst ->
+                val ym = CalendarDateHelper.yearMonthOf(inst.dueDate)
+                if (ym.isBlank()) {
+                    null
+                } else {
+                    ym to ScheduledInstallmentEntry(
+                        loanId = item.entity.id,
+                        loanName = item.entity.name,
+                        isCustomSchedule = item.entity.isCustomSchedule,
+                        installment = inst
+                    )
+                }
+            }
+        }.groupBy(keySelector = { it.first }, valueTransform = { it.second })
+
+        return grouped.keys.sorted().map { ym ->
+            val entries = grouped[ym].orEmpty().sortedWith(
+                compareBy<ScheduledInstallmentEntry> { it.installment.dueDate }
+                    .thenBy { it.loanName.lowercase(Locale.ROOT) }
+                    .thenBy { it.installment.installmentNumber }
+            )
+            val paidAmount = entries.filter { it.installment.isPaid }.sumOf { it.installment.amount }
+            val pendingAmount = entries.filter { !it.installment.isPaid }.sumOf { it.installment.amount }
+            val paidCount = entries.count { it.installment.isPaid }
+            val pendingCount = entries.count { !it.installment.isPaid }
+
+            MonthlyForecastGroup(
+                yearMonth = ym,
+                monthLabel = CalendarDateHelper.formatMonthYearLabel(ym),
+                totalPayable = paidAmount + pendingAmount,
+                paidAmount = paidAmount,
+                pendingAmount = pendingAmount,
+                totalInstallments = entries.size,
+                paidCount = paidCount,
+                pendingCount = pendingCount,
+                entries = entries
+            )
+        }
+    }
 }
 
 /**
@@ -311,6 +414,21 @@ object CalendarDateHelper {
         val year = calendar.get(Calendar.YEAR)
         val month = calendar.get(Calendar.MONTH) + 1
         return String.format(Locale.US, "%04d-%02d", year, month)
+    }
+
+    /**
+     * Shifts a `"YYYY-MM"` key backward or forward by [monthsDelta] months.
+     */
+    fun shiftYearMonth(yearMonth: String, monthsDelta: Int): String {
+        val parts = yearMonth.split("-")
+        val baseYear = parts.getOrNull(0)?.toIntOrNull()
+            ?: Calendar.getInstance().get(Calendar.YEAR)
+        val baseMonth = parts.getOrNull(1)?.toIntOrNull()
+            ?: (Calendar.getInstance().get(Calendar.MONTH) + 1)
+        val totalMonths = (baseYear * 12 + (baseMonth - 1)) + monthsDelta
+        val targetYear = Math.floorDiv(totalMonths, 12)
+        val targetMonth = Math.floorMod(totalMonths, 12) + 1
+        return String.format(Locale.US, "%04d-%02d", targetYear, targetMonth)
     }
 
     fun todayIso(calendar: Calendar = Calendar.getInstance()): String {

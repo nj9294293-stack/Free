@@ -11,7 +11,9 @@ import com.example.domain.CalendarDateHelper
 import com.example.domain.LoanCalculator
 import com.example.domain.LoanFilter
 import com.example.domain.LoanUiItem
+import com.example.domain.MonthlyForecastGroup
 import com.example.domain.MonthlySummary
+import com.example.domain.ScheduledInstallmentEntry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,18 +27,25 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Snapshot of the Loan & EMI Tracker dashboard state.
+ * Snapshot of the Loan & EMI Tracker dashboard and forecast state.
  */
 data class LoanTrackerUiState(
     val isLoading: Boolean = true,
     val selectedFilter: LoanFilter = LoanFilter.ALL,
+    val todayYearMonth: String = CalendarDateHelper.currentYearMonth(),
+    val selectedYearMonth: String = CalendarDateHelper.currentYearMonth(),
     val allLoans: List<LoanUiItem> = emptyList(),
     val visibleLoans: List<LoanUiItem> = emptyList(),
+    val selectedMonthEntries: List<ScheduledInstallmentEntry> = emptyList(),
+    val monthlyForecast: List<MonthlyForecastGroup> = emptyList(),
     val summary: MonthlySummary = LoanCalculator.buildSummary(
         items = emptyList(),
         currentYearMonth = CalendarDateHelper.currentYearMonth()
     )
-)
+) {
+    val isViewingCurrentMonth: Boolean
+        get() = selectedYearMonth == todayYearMonth
+}
 
 /**
  * Validated input payload submitted by the Add / Edit Loan form,
@@ -81,8 +90,8 @@ sealed interface LoanUiEvent {
 
 /**
  * ViewModel managing relational Room flows (`LoanWithInstallments`),
- * exact monthly installment calculations, individual installment editing,
- * and offline JSON/CSV backup operations.
+ * interactive month-by-month switching, upcoming EMI forecasts,
+ * individual installment editing, and offline JSON/CSV backup operations.
  */
 class LoanTrackerViewModel(
     private val repository: LoanRepository,
@@ -90,7 +99,8 @@ class LoanTrackerViewModel(
 ) : ViewModel() {
 
     private val _selectedFilter = MutableStateFlow(LoanFilter.ALL)
-    private val _currentYearMonth = MutableStateFlow(initialYearMonth)
+    private val _todayYearMonth = MutableStateFlow(initialYearMonth)
+    private val _selectedYearMonth = MutableStateFlow(initialYearMonth)
 
     private val _events = MutableSharedFlow<LoanUiEvent>(extraBufferCapacity = 8)
     val events: SharedFlow<LoanUiEvent> = _events.asSharedFlow()
@@ -98,16 +108,24 @@ class LoanTrackerViewModel(
     val uiState: StateFlow<LoanTrackerUiState> = combine(
         repository.allLoansWithInstallments,
         _selectedFilter,
-        _currentYearMonth
-    ) { records, filter, yearMonth ->
-        val uiItems = records.map { LoanCalculator.toUiItem(it, yearMonth) }
-        val summary = LoanCalculator.buildSummary(uiItems, yearMonth)
+        _todayYearMonth,
+        _selectedYearMonth
+    ) { records, filter, todayYm, selectedYm ->
+        val uiItems = records.map { LoanCalculator.toUiItem(it, selectedYm) }
+        val summary = LoanCalculator.buildSummary(uiItems, selectedYm)
         val filtered = LoanCalculator.filterAndSort(uiItems, filter)
+        val monthEntries = LoanCalculator.installmentsForMonth(uiItems, selectedYm)
+        val forecast = LoanCalculator.buildMonthlyForecast(uiItems)
+
         LoanTrackerUiState(
             isLoading = false,
             selectedFilter = filter,
+            todayYearMonth = todayYm,
+            selectedYearMonth = selectedYm,
             allLoans = uiItems,
             visibleLoans = filtered,
+            selectedMonthEntries = monthEntries,
+            monthlyForecast = forecast,
             summary = summary
         )
     }.stateIn(
@@ -115,18 +133,42 @@ class LoanTrackerViewModel(
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = LoanTrackerUiState(
             isLoading = true,
+            todayYearMonth = initialYearMonth,
+            selectedYearMonth = initialYearMonth,
             summary = LoanCalculator.buildSummary(emptyList(), initialYearMonth)
         )
     )
 
     /**
-     * Refreshes the active calendar month (called when the app resumes).
+     * Refreshes the real calendar month (called when the app resumes).
+     * Advances the selected month automatically only if the user was viewing
+     * the previous "current" month.
      */
     fun refreshCurrentMonth() {
         val latest = CalendarDateHelper.currentYearMonth()
-        if (_currentYearMonth.value != latest) {
-            _currentYearMonth.value = latest
+        val previousToday = _todayYearMonth.value
+        if (previousToday != latest) {
+            _todayYearMonth.value = latest
+            if (_selectedYearMonth.value == previousToday) {
+                _selectedYearMonth.value = latest
+            }
         }
+    }
+
+    fun selectPreviousMonth() {
+        _selectedYearMonth.value = CalendarDateHelper.shiftYearMonth(_selectedYearMonth.value, -1)
+    }
+
+    fun selectNextMonth() {
+        _selectedYearMonth.value = CalendarDateHelper.shiftYearMonth(_selectedYearMonth.value, +1)
+    }
+
+    fun jumpToCurrentMonth() {
+        _selectedYearMonth.value = _todayYearMonth.value
+    }
+
+    fun selectMonth(yearMonth: String) {
+        _selectedYearMonth.value = yearMonth
     }
 
     fun selectFilter(filter: LoanFilter) {
@@ -179,7 +221,7 @@ class LoanTrackerViewModel(
 
     /**
      * Marks a specific installment Paid and immediately deducts its exact amount
-     * from the current month's pending total if its due date falls in this month.
+     * from its calendar month's pending total.
      */
     fun markInstallmentPaid(loanName: String, installment: InstallmentEntity) {
         viewModelScope.launch {
@@ -210,7 +252,7 @@ class LoanTrackerViewModel(
     }
 
     /**
-     * Toggles a single installment's Paid / Pending state from the Loan Details schedule.
+     * Toggles a single installment's Paid / Pending state.
      */
     fun toggleInstallmentPaid(loanName: String, installment: InstallmentEntity) {
         if (installment.isPaid) {

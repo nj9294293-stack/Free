@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -29,8 +30,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Backup
+import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.CheckCircleOutline
+import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.EmojiEvents
+import androidx.compose.material.icons.rounded.EventBusy
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -45,6 +49,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -57,6 +64,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -83,8 +91,11 @@ import com.example.domain.LoanUiItem
 import com.example.domain.MonthlySummary
 import com.example.ui.components.AddEditLoanSheet
 import com.example.ui.components.BackupRestoreSheet
+import com.example.ui.components.ForecastMonthCard
 import com.example.ui.components.LoanCard
+import com.example.ui.components.MonthlyDueInstallmentRow
 import com.example.ui.components.MonthlySummaryBanner
+import com.example.ui.theme.LocalLedgerColors
 import com.example.ui.viewmodel.LoanTrackerViewModel
 import com.example.ui.viewmodel.LoanUiEvent
 import kotlinx.coroutines.Dispatchers
@@ -92,8 +103,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Primary Home/Dashboard screen for EMI Ledger, hosting both the main dashboard
- * and navigation into the Loan Details / Schedule view when a loan card is tapped.
+ * Primary Home/Dashboard screen for EMI Ledger, hosting:
+ * - Tab 0 (`Dashboard`): Interactive month switcher banner, exact list of installments
+ *   due in that selected month, loan status filters, and Loan Cards.
+ * - Tab 1 (`Forecast`): Expandable month-by-month overview of all scheduled Fixed &
+ *   Custom/Variable EMIs grouped by Month & Year.
+ * - Full-screen navigation into `LoanDetailsScreen` when tapping any loan.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -107,6 +122,8 @@ fun LoanDashboardScreen(
     val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
+    var activeTabIndex by remember { mutableIntStateOf(0) } // 0 = Dashboard, 1 = Forecast
+    var expandedForecastMonths by remember { mutableStateOf<Set<String>>(emptySet()) }
     var selectedLoanId by remember { mutableStateOf<Long?>(null) }
     var showAddEditSheet by remember { mutableStateOf(false) }
     var editingLoan by remember { mutableStateOf<LoanEntity?>(null) }
@@ -281,7 +298,7 @@ fun LoanDashboardScreen(
     if (selectedLoanItem != null) {
         LoanDetailsScreen(
             item = selectedLoanItem,
-            currentYearMonth = uiState.summary.yearMonth,
+            currentYearMonth = uiState.todayYearMonth,
             snackbarHostState = snackbarHostState,
             onBack = { selectedLoanId = null },
             onEditLoan = {
@@ -392,58 +409,234 @@ fun LoanDashboardScreen(
                         CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                     }
                 } else {
-                    LazyColumn(
+                    Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .widthIn(max = 920.dp),
-                        contentPadding = PaddingValues(
-                            start = 16.dp,
-                            end = 16.dp,
-                            top = 8.dp,
-                            bottom = 96.dp
-                        ),
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                            .widthIn(max = 920.dp)
                     ) {
-                        // 1. Monthly EMI Summary Banner
-                        item(key = "summary_banner") {
-                            MonthlySummaryBanner(summary = uiState.summary)
-                        }
-
-                        // 2. Filter Chip Bar
-                        item(key = "filter_bar") {
-                            FilterChipsRow(
-                                selectedFilter = uiState.selectedFilter,
-                                summary = uiState.summary,
-                                onSelectFilter = viewModel::selectFilter
-                            )
-                        }
-
-                        // 3. Loan List or Empty State
-                        if (uiState.visibleLoans.isEmpty()) {
-                            item(key = "empty_state") {
-                                EmptyLoansState(
-                                    filter = uiState.selectedFilter,
-                                    hasAnyLoans = uiState.allLoans.isNotEmpty(),
-                                    onAddLoanClick = {
-                                        editingLoan = null
-                                        editingInstallments = emptyList()
-                                        showAddEditSheet = true
+                        // Top Segmented View Switcher: Dashboard | Forecast
+                        SingleChoiceSegmentedButtonRow(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp)
+                        ) {
+                            SegmentedButton(
+                                selected = activeTabIndex == 0,
+                                onClick = { activeTabIndex = 0 },
+                                shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                                icon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Dashboard,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                modifier = Modifier.testTag("tab_dashboard")
+                            ) {
+                                Text(stringResource(R.string.tab_overview))
+                            }
+                            SegmentedButton(
+                                selected = activeTabIndex == 1,
+                                onClick = { activeTabIndex = 1 },
+                                shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                                icon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CalendarMonth,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                modifier = Modifier.testTag("tab_forecast")
+                            ) {
+                                Text(
+                                    text = if (uiState.monthlyForecast.isNotEmpty()) {
+                                        "${stringResource(R.string.tab_forecast)} (${uiState.monthlyForecast.size})"
+                                    } else {
+                                        stringResource(R.string.tab_forecast)
                                     }
                                 )
                             }
-                        } else if (isWideLayout) {
-                            val rows = uiState.visibleLoans.chunked(2)
-                            items(
-                                items = rows,
-                                key = { pair -> pair.joinToString("_") { it.entity.id.toString() } }
-                            ) { rowItems ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .animateItem(),
-                                    horizontalArrangement = Arrangement.spacedBy(14.dp)
-                                ) {
-                                    rowItems.forEach { item ->
+                        }
+
+                        if (activeTabIndex == 0) {
+                            // DASHBOARD TAB
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(
+                                    start = 16.dp,
+                                    end = 16.dp,
+                                    top = 8.dp,
+                                    bottom = 96.dp
+                                ),
+                                verticalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                // 1. Interactive Month Switcher Summary Banner
+                                item(key = "summary_banner") {
+                                    MonthlySummaryBanner(
+                                        summary = uiState.summary,
+                                        isViewingCurrentMonth = uiState.isViewingCurrentMonth,
+                                        onPreviousMonth = viewModel::selectPreviousMonth,
+                                        onNextMonth = viewModel::selectNextMonth,
+                                        onJumpToToday = viewModel::jumpToCurrentMonth
+                                    )
+                                }
+
+                                // 2. Exact Installments Due in Selected Month
+                                if (uiState.allLoans.isNotEmpty()) {
+                                    item(key = "selected_month_dues_header") {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 2.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = stringResource(
+                                                    R.string.selected_month_dues_heading,
+                                                    uiState.summary.monthLabel,
+                                                    uiState.selectedMonthEntries.size
+                                                ),
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = MaterialTheme.colorScheme.onBackground
+                                            )
+                                            if (uiState.monthlyForecast.isNotEmpty()) {
+                                                TextButton(
+                                                    onClick = { activeTabIndex = 1 },
+                                                    modifier = Modifier.testTag("see_all_forecast_button")
+                                                ) {
+                                                    Text(
+                                                        text = stringResource(R.string.forecast_title),
+                                                        style = MaterialTheme.typography.labelMedium
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if (uiState.selectedMonthEntries.isEmpty()) {
+                                        item(key = "selected_month_empty") {
+                                            Surface(
+                                                shape = RoundedCornerShape(16.dp),
+                                                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                                border = BorderStroke(1.dp, LocalLedgerColors.current.cardBorder),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("selected_month_empty_card")
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 16.dp, vertical = 16.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.EventBusy,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.size(28.dp)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(12.dp))
+                                                    Column {
+                                                        Text(
+                                                            text = stringResource(
+                                                                R.string.selected_month_no_dues,
+                                                                uiState.summary.monthLabel
+                                                            ),
+                                                            style = MaterialTheme.typography.titleSmall,
+                                                            color = MaterialTheme.colorScheme.onSurface
+                                                        )
+                                                        Text(
+                                                            text = stringResource(R.string.selected_month_no_dues_hint),
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        items(
+                                            items = uiState.selectedMonthEntries,
+                                            key = { "due_${it.installment.id}" }
+                                        ) { entry ->
+                                            MonthlyDueInstallmentRow(
+                                                entry = entry,
+                                                onTogglePaid = {
+                                                    viewModel.toggleInstallmentPaid(
+                                                        entry.loanName,
+                                                        entry.installment
+                                                    )
+                                                },
+                                                onOpenLoanDetails = { selectedLoanId = entry.loanId }
+                                            )
+                                        }
+                                    }
+                                }
+
+                                // 3. Loan Filter Chip Bar
+                                item(key = "filter_bar") {
+                                    FilterChipsRow(
+                                        selectedFilter = uiState.selectedFilter,
+                                        summary = uiState.summary,
+                                        onSelectFilter = viewModel::selectFilter
+                                    )
+                                }
+
+                                // 4. Loan List or Empty State
+                                if (uiState.visibleLoans.isEmpty()) {
+                                    item(key = "empty_state") {
+                                        EmptyLoansState(
+                                            filter = uiState.selectedFilter,
+                                            hasAnyLoans = uiState.allLoans.isNotEmpty(),
+                                            onAddLoanClick = {
+                                                editingLoan = null
+                                                editingInstallments = emptyList()
+                                                showAddEditSheet = true
+                                            }
+                                        )
+                                    }
+                                } else if (isWideLayout) {
+                                    val rows = uiState.visibleLoans.chunked(2)
+                                    items(
+                                        items = rows,
+                                        key = { pair -> pair.joinToString("_") { it.entity.id.toString() } }
+                                    ) { rowItems ->
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .animateItem(),
+                                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                        ) {
+                                            rowItems.forEach { item ->
+                                                LoanCard(
+                                                    item = item,
+                                                    onOpenDetails = { selectedLoanId = item.entity.id },
+                                                    onMarkInstallmentPaid = { inst ->
+                                                        viewModel.markInstallmentPaid(item.entity.name, inst)
+                                                    },
+                                                    onUndoInstallmentPaid = { inst ->
+                                                        viewModel.undoInstallmentPaid(item.entity.name, inst)
+                                                    },
+                                                    onEdit = {
+                                                        editingLoan = item.entity
+                                                        editingInstallments = item.installments
+                                                        showAddEditSheet = true
+                                                    },
+                                                    onDelete = { loanPendingDelete = item.entity },
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                            }
+                                            if (rowItems.size == 1) {
+                                                Spacer(modifier = Modifier.weight(1f))
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    items(
+                                        items = uiState.visibleLoans,
+                                        key = { it.entity.id }
+                                    ) { item: LoanUiItem ->
                                         LoanCard(
                                             item = item,
                                             onOpenDetails = { selectedLoanId = item.entity.id },
@@ -459,36 +652,110 @@ fun LoanDashboardScreen(
                                                 showAddEditSheet = true
                                             },
                                             onDelete = { loanPendingDelete = item.entity },
-                                            modifier = Modifier.weight(1f)
+                                            modifier = Modifier.animateItem()
                                         )
-                                    }
-                                    if (rowItems.size == 1) {
-                                        Spacer(modifier = Modifier.weight(1f))
                                     }
                                 }
                             }
                         } else {
-                            items(
-                                items = uiState.visibleLoans,
-                                key = { it.entity.id }
-                            ) { item: LoanUiItem ->
-                                LoanCard(
-                                    item = item,
-                                    onOpenDetails = { selectedLoanId = item.entity.id },
-                                    onMarkInstallmentPaid = { inst ->
-                                        viewModel.markInstallmentPaid(item.entity.name, inst)
-                                    },
-                                    onUndoInstallmentPaid = { inst ->
-                                        viewModel.undoInstallmentPaid(item.entity.name, inst)
-                                    },
-                                    onEdit = {
-                                        editingLoan = item.entity
-                                        editingInstallments = item.installments
-                                        showAddEditSheet = true
-                                    },
-                                    onDelete = { loanPendingDelete = item.entity },
-                                    modifier = Modifier.animateItem()
-                                )
+                            // MONTHLY FORECAST TAB
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(
+                                    start = 16.dp,
+                                    end = 16.dp,
+                                    top = 8.dp,
+                                    bottom = 96.dp
+                                ),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                item(key = "forecast_header") {
+                                    Column(modifier = Modifier.padding(horizontal = 2.dp)) {
+                                        Text(
+                                            text = stringResource(R.string.forecast_title),
+                                            style = MaterialTheme.typography.headlineSmall,
+                                            color = MaterialTheme.colorScheme.onBackground
+                                        )
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Text(
+                                            text = stringResource(R.string.forecast_subtitle),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+
+                                if (uiState.monthlyForecast.isEmpty()) {
+                                    item(key = "forecast_empty") {
+                                        Surface(
+                                            shape = RoundedCornerShape(22.dp),
+                                            color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                            border = BorderStroke(1.dp, LocalLedgerColors.current.cardBorder),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("forecast_empty_card")
+                                        ) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 24.dp, vertical = 32.dp),
+                                                horizontalAlignment = Alignment.CenterHorizontally
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.CalendarMonth,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(44.dp)
+                                                )
+                                                Spacer(modifier = Modifier.height(12.dp))
+                                                Text(
+                                                    text = stringResource(R.string.forecast_empty_title),
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    textAlign = TextAlign.Center
+                                                )
+                                                Spacer(modifier = Modifier.height(6.dp))
+                                                Text(
+                                                    text = stringResource(R.string.forecast_empty_subtitle),
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    textAlign = TextAlign.Center
+                                                )
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    items(
+                                        items = uiState.monthlyForecast,
+                                        key = { it.yearMonth }
+                                    ) { group ->
+                                        val isExpanded = group.yearMonth in expandedForecastMonths
+                                        ForecastMonthCard(
+                                            group = group,
+                                            isCurrentMonth = group.yearMonth == uiState.todayYearMonth,
+                                            isExpanded = isExpanded,
+                                            onToggleExpand = {
+                                                expandedForecastMonths = if (isExpanded) {
+                                                    expandedForecastMonths - group.yearMonth
+                                                } else {
+                                                    expandedForecastMonths + group.yearMonth
+                                                }
+                                            },
+                                            onOpenMonthInDashboard = {
+                                                viewModel.selectMonth(group.yearMonth)
+                                                activeTabIndex = 0
+                                            },
+                                            onToggleInstallmentPaid = { entry ->
+                                                viewModel.toggleInstallmentPaid(
+                                                    entry.loanName,
+                                                    entry.installment
+                                                )
+                                            },
+                                            onOpenLoanDetails = { loanId ->
+                                                selectedLoanId = loanId
+                                            }
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -564,12 +831,12 @@ fun LoanDashboardScreen(
             onDismiss = { showBackupSheet = false },
             onExportJson = {
                 showBackupSheet = false
-                val fileName = "emi_ledger_backup_${uiState.summary.yearMonth}.json"
+                val fileName = "emi_ledger_backup_${uiState.todayYearMonth}.json"
                 exportJsonLauncher.launch(fileName)
             },
             onExportCsv = {
                 showBackupSheet = false
-                val fileName = "emi_ledger_loans_${uiState.summary.yearMonth}.csv"
+                val fileName = "emi_ledger_loans_${uiState.todayYearMonth}.csv"
                 exportCsvLauncher.launch(fileName)
             },
             onImportFile = { replaceExisting ->
