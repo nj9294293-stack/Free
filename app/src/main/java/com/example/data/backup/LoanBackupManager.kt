@@ -3,6 +3,7 @@ package com.example.data.backup
 import com.example.data.local.InstallmentEntity
 import com.example.data.local.LoanEntity
 import com.example.data.local.LoanWithInstallments
+import com.example.data.local.ProfileEntity
 import com.example.domain.CalendarDateHelper
 import com.example.domain.LoanCalculator
 import org.json.JSONArray
@@ -10,12 +11,20 @@ import org.json.JSONObject
 import java.util.Locale
 
 /**
- * Serializes and deserializes loan records and their installment schedules
- * to/from JSON (schema v2, backwards-compatible with v1) and CSV formats.
+ * Parsed backup payload supporting optional profile names and full installment schedules.
+ */
+data class ParsedBackupData(
+    val profiles: List<ProfileEntity>,
+    val loans: List<Pair<LoanEntity, List<InstallmentEntity>>>
+)
+
+/**
+ * Serializes and deserializes profiles, loan records, and their installment schedules
+ * to/from JSON (schema v3, backwards-compatible with v1 & v2) and CSV formats.
  */
 object LoanBackupManager {
 
-    private const val BACKUP_SCHEMA_VERSION = 2
+    private const val BACKUP_SCHEMA_VERSION = 3
 
     private val CSV_HEADERS = listOf(
         "name",
@@ -26,14 +35,29 @@ object LoanBackupManager {
         "paidInstallments",
         "startDate",
         "notes",
-        "lastPaidYearMonth"
+        "lastPaidYearMonth",
+        "profileId"
     )
 
-    fun exportToJson(records: List<LoanWithInstallments>): String {
+    fun exportToJson(
+        records: List<LoanWithInstallments>,
+        profiles: List<ProfileEntity> = emptyList()
+    ): String {
         val root = JSONObject()
         root.put("app", "EMI Ledger")
         root.put("version", BACKUP_SCHEMA_VERSION)
         root.put("exportedAt", System.currentTimeMillis())
+
+        val profilesArray = JSONArray()
+        for (profile in profiles) {
+            profilesArray.put(
+                JSONObject().apply {
+                    put("id", profile.id)
+                    put("name", profile.name)
+                }
+            )
+        }
+        root.put("profiles", profilesArray)
 
         val array = JSONArray()
         for (record in records) {
@@ -61,6 +85,7 @@ object LoanBackupManager {
                 put("notes", loan.notes)
                 put("lastPaidYearMonth", loan.lastPaidYearMonth ?: JSONObject.NULL)
                 put("isCustomSchedule", loan.isCustomSchedule)
+                put("profileId", loan.profileId)
                 put("installments", installmentsArray)
             }
             array.put(item)
@@ -83,7 +108,8 @@ object LoanBackupManager {
                 loan.paidInstallments.toString(),
                 escapeCsv(loan.startDate),
                 escapeCsv(loan.notes),
-                escapeCsv(loan.lastPaidYearMonth.orEmpty())
+                escapeCsv(loan.lastPaidYearMonth.orEmpty()),
+                loan.profileId.toString()
             )
             sb.appendLine(row.joinToString(","))
         }
@@ -91,10 +117,10 @@ object LoanBackupManager {
     }
 
     /**
-     * Automatically detects JSON (v1 or v2) or CSV backup content and returns
-     * valid `(LoanEntity, List<InstallmentEntity>)` pairs.
+     * Automatically detects JSON (v1, v2, or v3) or CSV backup content and returns
+     * parsed profiles and `(LoanEntity, List<InstallmentEntity>)` pairs.
      */
-    fun parseBackup(rawContent: String): Result<List<Pair<LoanEntity, List<InstallmentEntity>>>> {
+    fun parseBackupWithProfiles(rawContent: String): Result<ParsedBackupData> {
         val trimmed = rawContent.trim().removePrefix("\uFEFF")
         if (trimmed.isEmpty()) {
             return Result.failure(IllegalArgumentException("The selected file is empty."))
@@ -104,21 +130,39 @@ object LoanBackupManager {
             val parsed = if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
                 parseJson(trimmed)
             } else {
-                parseCsv(trimmed)
+                ParsedBackupData(emptyList(), parseCsv(trimmed))
             }
 
-            if (parsed.isEmpty()) {
+            if (parsed.loans.isEmpty()) {
                 throw IllegalArgumentException("No valid loan records found in the file.")
             }
             parsed
         }
     }
 
-    private fun parseJson(jsonText: String): List<Pair<LoanEntity, List<InstallmentEntity>>> {
+    /**
+     * Convenience wrapper returning only the parsed loans list.
+     */
+    fun parseBackup(rawContent: String): Result<List<Pair<LoanEntity, List<InstallmentEntity>>>> =
+        parseBackupWithProfiles(rawContent).map { it.loans }
+
+    private fun parseJson(jsonText: String): ParsedBackupData {
+        val parsedProfiles = mutableListOf<ProfileEntity>()
         val jsonArray = if (jsonText.startsWith("[")) {
             JSONArray(jsonText)
         } else {
             val root = JSONObject(jsonText)
+            val profilesJson = root.optJSONArray("profiles")
+            if (profilesJson != null) {
+                for (i in 0 until profilesJson.length()) {
+                    val pObj = profilesJson.optJSONObject(i) ?: continue
+                    val pId = pObj.optLong("id", -1L)
+                    val pName = pObj.optString("name", "").trim()
+                    if (pId in listOf(LoanEntity.DEFAULT_PROFILE_1_ID, LoanEntity.DEFAULT_PROFILE_2_ID) && pName.isNotEmpty()) {
+                        parsedProfiles.add(ProfileEntity(id = pId, name = pName))
+                    }
+                }
+            }
             root.optJSONArray("loans")
                 ?: throw IllegalArgumentException("Missing 'loans' array in JSON backup.")
         }
@@ -134,6 +178,9 @@ object LoanBackupManager {
             val startDate = obj.optString("startDate", "").trim()
             val notes = obj.optString("notes", "").trim()
             val isCustom = obj.optBoolean("isCustomSchedule", false)
+            val profileId = obj.optLong("profileId", LoanEntity.DEFAULT_PROFILE_1_ID)
+                .takeIf { it == LoanEntity.DEFAULT_PROFILE_1_ID || it == LoanEntity.DEFAULT_PROFILE_2_ID }
+                ?: LoanEntity.DEFAULT_PROFILE_1_ID
             val lastPaidRaw = if (obj.isNull("lastPaidYearMonth")) {
                 null
             } else {
@@ -180,7 +227,8 @@ object LoanBackupManager {
                     startDate = startDate.ifBlank { parsedInstallments.first().dueDate },
                     notes = notes,
                     lastPaidYearMonth = lastPaidRaw,
-                    isCustomSchedule = isCustom || parsedInstallments.map { it.amount }.distinct().size > 1
+                    isCustomSchedule = isCustom || parsedInstallments.map { it.amount }.distinct().size > 1,
+                    profileId = profileId
                 )
                 result.add(loan to parsedInstallments)
             } else if (emiAmount > 0.0 && totalInstallments >= 1) {
@@ -202,12 +250,13 @@ object LoanBackupManager {
                     startDate = normalizedStart,
                     notes = notes,
                     lastPaidYearMonth = lastPaidRaw,
-                    isCustomSchedule = isCustom
+                    isCustomSchedule = isCustom,
+                    profileId = profileId
                 )
                 result.add(loan to generated)
             }
         }
-        return result
+        return ParsedBackupData(parsedProfiles, result)
     }
 
     private fun parseCsv(csvText: String): List<Pair<LoanEntity, List<InstallmentEntity>>> {
@@ -242,6 +291,9 @@ object LoanBackupManager {
             val startDate = cols.getOrNull(5 + offset)?.trim().orEmpty()
             val notes = cols.getOrNull(6 + offset)?.trim().orEmpty()
             val lastPaid = cols.getOrNull(7 + offset)?.trim()?.takeIf { isValidYearMonth(it) }
+            val profileId = cols.getOrNull(8 + offset)?.trim()?.toLongOrNull()
+                ?.takeIf { it == LoanEntity.DEFAULT_PROFILE_1_ID || it == LoanEntity.DEFAULT_PROFILE_2_ID }
+                ?: LoanEntity.DEFAULT_PROFILE_1_ID
 
             if (name.isNotEmpty() && emiAmount > 0.0 && dueDay in 1..31 && totalInstallments >= 1) {
                 val safePaid = paidInstallments.coerceIn(0, totalInstallments)
@@ -262,7 +314,8 @@ object LoanBackupManager {
                     startDate = normalizedStart,
                     notes = notes,
                     lastPaidYearMonth = lastPaid,
-                    isCustomSchedule = isCustom
+                    isCustomSchedule = isCustom,
+                    profileId = profileId
                 )
                 result.add(loan to generated)
             }

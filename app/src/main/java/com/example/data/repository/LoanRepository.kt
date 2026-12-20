@@ -1,28 +1,47 @@
 package com.example.data.repository
 
+import com.example.data.local.AppDatabase
 import com.example.data.local.InstallmentEntity
 import com.example.data.local.LoanDao
 import com.example.data.local.LoanEntity
 import com.example.data.local.LoanWithInstallments
+import com.example.data.local.ProfileEntity
 import com.example.domain.CalendarDateHelper
 import com.example.domain.LoanCalculator
 import kotlinx.coroutines.flow.Flow
 
 /**
- * Repository encapsulating all Room persistence operations for both Fixed
- * and Custom / Variable EMI loans and their individual installment schedules.
+ * Repository encapsulating all Room persistence operations for Profiles,
+ * Fixed / Custom EMI loans, and individual installment schedules.
  */
 class LoanRepository(
     private val loanDao: LoanDao
 ) {
+    val allProfiles: Flow<List<ProfileEntity>> = loanDao.getAllProfiles()
+
     val allLoansWithInstallments: Flow<List<LoanWithInstallments>> =
         loanDao.getAllLoansWithInstallments()
 
     fun observeLoanWithInstallments(loanId: Long): Flow<LoanWithInstallments?> =
         loanDao.observeLoanWithInstallments(loanId)
 
+    suspend fun getAllProfilesSnapshot(): List<ProfileEntity> =
+        loanDao.getAllProfilesOnce()
+
     suspend fun getAllLoansSnapshot(): List<LoanWithInstallments> =
         loanDao.getAllLoansWithInstallmentsOnce()
+
+    suspend fun ensureDefaultProfiles() {
+        loanDao.insertProfilesIgnore(AppDatabase.DEFAULT_PROFILES)
+    }
+
+    suspend fun renameProfile(profileId: Long, newName: String) {
+        val trimmed = newName.trim()
+        if (trimmed.isNotEmpty()) {
+            ensureDefaultProfiles()
+            loanDao.updateProfileName(profileId, trimmed)
+        }
+    }
 
     /**
      * Inserts a new loan together with its full list of monthly installments.
@@ -31,25 +50,38 @@ class LoanRepository(
         loan: LoanEntity,
         installments: List<InstallmentEntity>
     ): Long {
+        ensureDefaultProfiles()
         val now = System.currentTimeMillis()
+        val safeProfileId = resolveValidProfileId(loan.profileId)
         val normalizedInstallments = normalizeInstallments(loan, installments)
         val syncedLoan = syncParentFromInstallments(
-            loan = loan.copy(id = 0L, createdAt = now, updatedAt = now),
+            loan = loan.copy(
+                id = 0L,
+                profileId = safeProfileId,
+                createdAt = now,
+                updatedAt = now
+            ),
             installments = normalizedInstallments
         )
         return loanDao.insertLoanWithInstallments(syncedLoan, normalizedInstallments)
     }
 
     /**
-     * Updates an existing loan and replaces its installment schedule atomically.
+     * Updates an existing loan (including moving it to another profile) and
+     * replaces its installment schedule atomically.
      */
     suspend fun updateLoanWithInstallments(
         loan: LoanEntity,
         installments: List<InstallmentEntity>
     ) {
+        ensureDefaultProfiles()
+        val safeProfileId = resolveValidProfileId(loan.profileId)
         val normalizedInstallments = normalizeInstallments(loan, installments)
         val syncedLoan = syncParentFromInstallments(
-            loan = loan.copy(updatedAt = System.currentTimeMillis()),
+            loan = loan.copy(
+                profileId = safeProfileId,
+                updatedAt = System.currentTimeMillis()
+            ),
             installments = normalizedInstallments
         )
         loanDao.updateLoanWithInstallments(syncedLoan, normalizedInstallments)
@@ -97,13 +129,30 @@ class LoanRepository(
     /**
      * Imports backup loans by appending them with their installment schedules.
      */
-    suspend fun importLoansMerge(entries: List<Pair<LoanEntity, List<InstallmentEntity>>>) {
+    suspend fun importLoansMerge(
+        entries: List<Pair<LoanEntity, List<InstallmentEntity>>>,
+        importedProfiles: List<ProfileEntity> = emptyList()
+    ) {
+        ensureDefaultProfiles()
+        if (importedProfiles.isNotEmpty()) {
+            importedProfiles.forEach { profile ->
+                if (profile.name.isNotBlank()) {
+                    loanDao.updateProfileName(profile.id, profile.name.trim())
+                }
+            }
+        }
         if (entries.isEmpty()) return
         val now = System.currentTimeMillis()
         entries.forEachIndexed { index, (loan, rawInstallments) ->
+            val safeProfileId = resolveValidProfileId(loan.profileId)
             val normalized = normalizeInstallments(loan, rawInstallments)
             val syncedLoan = syncParentFromInstallments(
-                loan = loan.copy(id = 0L, createdAt = now + index, updatedAt = now + index),
+                loan = loan.copy(
+                    id = 0L,
+                    profileId = safeProfileId,
+                    createdAt = now + index,
+                    updatedAt = now + index
+                ),
                 installments = normalized
             )
             loanDao.insertLoanWithInstallments(syncedLoan, normalized)
@@ -113,17 +162,39 @@ class LoanRepository(
     /**
      * Replaces all existing loans and installments atomically with imported data.
      */
-    suspend fun replaceAllLoans(entries: List<Pair<LoanEntity, List<InstallmentEntity>>>) {
+    suspend fun replaceAllLoans(
+        entries: List<Pair<LoanEntity, List<InstallmentEntity>>>,
+        importedProfiles: List<ProfileEntity> = emptyList()
+    ) {
+        ensureDefaultProfiles()
+        if (importedProfiles.isNotEmpty()) {
+            importedProfiles.forEach { profile ->
+                if (profile.name.isNotBlank()) {
+                    loanDao.updateProfileName(profile.id, profile.name.trim())
+                }
+            }
+        }
         val now = System.currentTimeMillis()
         val prepared = entries.mapIndexed { index, (loan, rawInstallments) ->
+            val safeProfileId = resolveValidProfileId(loan.profileId)
             val normalized = normalizeInstallments(loan, rawInstallments)
             val syncedLoan = syncParentFromInstallments(
-                loan = loan.copy(id = 0L, createdAt = now + index, updatedAt = now + index),
+                loan = loan.copy(
+                    id = 0L,
+                    profileId = safeProfileId,
+                    createdAt = now + index,
+                    updatedAt = now + index
+                ),
                 installments = normalized
             )
             syncedLoan to normalized
         }
         loanDao.replaceAllLoansWithInstallments(prepared)
+    }
+
+    private suspend fun resolveValidProfileId(requestedId: Long): Long {
+        val available = loanDao.getAllProfilesOnce().map { it.id }.toSet()
+        return if (requestedId in available) requestedId else LoanEntity.DEFAULT_PROFILE_1_ID
     }
 
     private suspend fun refreshParentSummaryFields(loanId: Long) {

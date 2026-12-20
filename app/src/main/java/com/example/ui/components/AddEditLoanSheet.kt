@@ -62,8 +62,10 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.local.AppDatabase
 import com.example.data.local.InstallmentEntity
 import com.example.data.local.LoanEntity
+import com.example.data.local.ProfileEntity
 import com.example.domain.CalendarDateHelper
 import com.example.domain.DraftInstallment
 import com.example.domain.InrFormatter
@@ -94,6 +96,8 @@ private const val MAX_CUSTOM_INLINE_ROWS = 120
 fun AddEditLoanSheet(
     existingLoan: LoanEntity?,
     existingInstallments: List<InstallmentEntity> = emptyList(),
+    profiles: List<ProfileEntity> = AppDatabase.DEFAULT_PROFILES,
+    defaultProfileId: Long = LoanEntity.DEFAULT_PROFILE_1_ID,
     onDismiss: () -> Unit,
     onSave: (LoanFormInput) -> Unit,
     onRequestDelete: ((LoanEntity) -> Unit)? = null
@@ -101,6 +105,15 @@ fun AddEditLoanSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val isEditing = existingLoan != null
     val todayIso = remember { CalendarDateHelper.todayIso() }
+    val availableProfiles = if (profiles.isNotEmpty()) profiles else AppDatabase.DEFAULT_PROFILES
+
+    var selectedProfileId by remember(existingLoan, defaultProfileId) {
+        mutableStateOf(
+            existingLoan?.profileId?.takeIf { id -> availableProfiles.any { it.id == id } }
+                ?: defaultProfileId.takeIf { id -> availableProfiles.any { it.id == id } }
+                ?: availableProfiles.first().id
+        )
+    }
 
     val initialStartDateIso = remember(existingLoan, existingInstallments) {
         existingInstallments.firstOrNull()?.dueDate
@@ -262,8 +275,35 @@ fun AddEditLoanSheet(
                 }
             }
 
-            // Mode Selector Toggle: Fixed EMI vs Custom / Variable EMI
+            // Profile Selector Toggle (pre-selected to active profile, editable anytime)
             Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = stringResource(R.string.profile_select_label),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                availableProfiles.forEachIndexed { idx, profile ->
+                    SegmentedButton(
+                        selected = selectedProfileId == profile.id,
+                        onClick = { selectedProfileId = profile.id },
+                        shape = SegmentedButtonDefaults.itemShape(
+                            index = idx,
+                            count = availableProfiles.size
+                        ),
+                        modifier = Modifier.testTag("form_profile_${profile.id}")
+                    ) {
+                        Text(
+                            text = profile.name,
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+                }
+            }
+
+            // Mode Selector Toggle: Fixed EMI vs Custom / Variable EMI
+            Spacer(modifier = Modifier.height(12.dp))
             Text(
                 text = stringResource(R.string.schedule_mode_label),
                 style = MaterialTheme.typography.labelMedium,
@@ -747,6 +787,7 @@ fun AddEditLoanSheet(
                                 onSave(
                                     LoanFormInput(
                                         existingLoan = existingLoan,
+                                        profileId = selectedProfileId,
                                         name = trimmedName,
                                         isCustomSchedule = false,
                                         emiAmount = parsedEmi,
@@ -793,6 +834,7 @@ fun AddEditLoanSheet(
                                 onSave(
                                     LoanFormInput(
                                         existingLoan = existingLoan,
+                                        profileId = selectedProfileId,
                                         name = trimmedName,
                                         isCustomSchedule = true,
                                         emiAmount = firstRow.amount,

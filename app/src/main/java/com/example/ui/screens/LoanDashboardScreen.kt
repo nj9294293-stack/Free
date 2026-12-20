@@ -95,6 +95,8 @@ import com.example.ui.components.ForecastMonthCard
 import com.example.ui.components.LoanCard
 import com.example.ui.components.MonthlyDueInstallmentRow
 import com.example.ui.components.MonthlySummaryBanner
+import com.example.ui.components.ProfileSwitcherBar
+import com.example.ui.components.RenameProfilesDialog
 import com.example.ui.theme.LocalLedgerColors
 import com.example.ui.viewmodel.LoanTrackerViewModel
 import com.example.ui.viewmodel.LoanUiEvent
@@ -130,6 +132,7 @@ fun LoanDashboardScreen(
     var editingInstallments by remember { mutableStateOf<List<InstallmentEntity>>(emptyList()) }
     var loanPendingDelete by remember { mutableStateOf<LoanEntity?>(null) }
     var showBackupSheet by remember { mutableStateOf(false) }
+    var showRenameProfilesDialog by remember { mutableStateOf(false) }
     var pendingImportReplaceMode by remember { mutableStateOf(false) }
 
     // Automatically refresh active calendar month when returning to the app
@@ -246,6 +249,13 @@ fun LoanDashboardScreen(
                     )
                 }
 
+                LoanUiEvent.ProfilesRenamed -> {
+                    snackbarHostState.showSnackbar(
+                        message = context.getString(R.string.snackbar_profiles_renamed),
+                        duration = SnackbarDuration.Short
+                    )
+                }
+
                 LoanUiEvent.LoanSaved -> {
                     snackbarHostState.showSnackbar(
                         message = context.getString(R.string.snackbar_loan_saved),
@@ -292,7 +302,7 @@ fun LoanDashboardScreen(
     }
 
     val selectedLoanItem = selectedLoanId?.let { id ->
-        uiState.allLoans.firstOrNull { it.entity.id == id }
+        uiState.allLoansEveryProfile.firstOrNull { it.entity.id == id }
     }
 
     if (selectedLoanItem != null) {
@@ -414,7 +424,17 @@ fun LoanDashboardScreen(
                             .fillMaxSize()
                             .widthIn(max = 920.dp)
                     ) {
-                        // Top Segmented View Switcher: Dashboard | Forecast
+                        // Top Profile Switcher: [ Profile 1 ] [ Profile 2 ] [ All ] + Edit
+                        ProfileSwitcherBar(
+                            profiles = uiState.profiles,
+                            selectedProfileId = uiState.selectedProfileId,
+                            onSelectProfile = viewModel::selectProfile,
+                            onRenameProfilesClick = { showRenameProfilesDialog = true }
+                        )
+
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        // Segmented View Switcher: Dashboard | Forecast
                         SingleChoiceSegmentedButtonRow(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -562,6 +582,7 @@ fun LoanDashboardScreen(
                                         ) { entry ->
                                             MonthlyDueInstallmentRow(
                                                 entry = entry,
+                                                showProfileBadge = uiState.isAllProfilesSelected,
                                                 onTogglePaid = {
                                                     viewModel.toggleInstallmentPaid(
                                                         entry.loanName,
@@ -611,6 +632,7 @@ fun LoanDashboardScreen(
                                             rowItems.forEach { item ->
                                                 LoanCard(
                                                     item = item,
+                                                    showProfileBadge = uiState.isAllProfilesSelected,
                                                     onOpenDetails = { selectedLoanId = item.entity.id },
                                                     onMarkInstallmentPaid = { inst ->
                                                         viewModel.markInstallmentPaid(item.entity.name, inst)
@@ -639,6 +661,7 @@ fun LoanDashboardScreen(
                                     ) { item: LoanUiItem ->
                                         LoanCard(
                                             item = item,
+                                            showProfileBadge = uiState.isAllProfilesSelected,
                                             onOpenDetails = { selectedLoanId = item.entity.id },
                                             onMarkInstallmentPaid = { inst ->
                                                 viewModel.markInstallmentPaid(item.entity.name, inst)
@@ -733,6 +756,7 @@ fun LoanDashboardScreen(
                                             group = group,
                                             isCurrentMonth = group.yearMonth == uiState.todayYearMonth,
                                             isExpanded = isExpanded,
+                                            showProfileBadge = uiState.isAllProfilesSelected,
                                             onToggleExpand = {
                                                 expandedForecastMonths = if (isExpanded) {
                                                     expandedForecastMonths - group.yearMonth
@@ -769,6 +793,8 @@ fun LoanDashboardScreen(
         AddEditLoanSheet(
             existingLoan = editingLoan,
             existingInstallments = editingInstallments,
+            profiles = uiState.profiles,
+            defaultProfileId = uiState.defaultNewLoanProfileId,
             onDismiss = {
                 showAddEditSheet = false
                 editingLoan = null
@@ -827,7 +853,7 @@ fun LoanDashboardScreen(
     // Backup & Restore Bottom Sheet
     if (showBackupSheet) {
         BackupRestoreSheet(
-            loanCount = uiState.allLoans.size,
+            loanCount = uiState.allLoansEveryProfile.size,
             onDismiss = { showBackupSheet = false },
             onExportJson = {
                 showBackupSheet = false
@@ -851,6 +877,18 @@ fun LoanDashboardScreen(
                         "*/*"
                     )
                 )
+            }
+        )
+    }
+
+    // Rename Profiles Dialog
+    if (showRenameProfilesDialog) {
+        RenameProfilesDialog(
+            profiles = uiState.profiles,
+            onDismiss = { showRenameProfilesDialog = false },
+            onSave = { p1, p2 ->
+                viewModel.renameProfiles(p1, p2)
+                showRenameProfilesDialog = false
             }
         )
     }

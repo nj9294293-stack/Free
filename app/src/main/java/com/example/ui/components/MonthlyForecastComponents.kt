@@ -62,6 +62,7 @@ import com.example.ui.theme.LocalLedgerColors
 @Composable
 fun MonthlyDueInstallmentRow(
     entry: ScheduledInstallmentEntry,
+    showProfileBadge: Boolean = false,
     onTogglePaid: () -> Unit,
     onOpenLoanDetails: () -> Unit,
     modifier: Modifier = Modifier
@@ -113,13 +114,34 @@ fun MonthlyDueInstallmentRow(
             Spacer(modifier = Modifier.width(4.dp))
 
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = entry.loanName,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = entry.loanName,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (showProfileBadge) {
+                        Surface(
+                            shape = RoundedCornerShape(5.dp),
+                            color = MaterialTheme.colorScheme.tertiaryContainer
+                        ) {
+                            Text(
+                                text = entry.profileName,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
+                }
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = "#${inst.installmentNumber} • ${CalendarDateHelper.formatDisplayDate(inst.dueDate)}",
@@ -184,6 +206,7 @@ fun ForecastMonthCard(
     group: MonthlyForecastGroup,
     isCurrentMonth: Boolean,
     isExpanded: Boolean,
+    showProfileBadge: Boolean = false,
     onToggleExpand: () -> Unit,
     onOpenMonthInDashboard: () -> Unit,
     onToggleInstallmentPaid: (ScheduledInstallmentEntry) -> Unit,
@@ -406,6 +429,7 @@ fun ForecastMonthCard(
                     group.entries.forEach { entry ->
                         MonthlyDueInstallmentRow(
                             entry = entry,
+                            showProfileBadge = showProfileBadge,
                             onTogglePaid = { onToggleInstallmentPaid(entry) },
                             onOpenLoanDetails = { onOpenLoanDetails(entry.loanId) }
                         )

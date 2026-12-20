@@ -99,7 +99,7 @@ class ExampleRobolectricTest {
         )
 
         val json = LoanBackupManager.exportToJson(listOf(LoanWithInstallments(loan, installments)))
-        val restored = LoanBackupManager.parseBackup(json).getOrThrow()
+        val restored = LoanBackupManager.parseBackupWithProfiles(json).getOrThrow().loans
 
         assertEquals(1, restored.size)
         val (restoredLoan, restoredInstallments) = restored.first()

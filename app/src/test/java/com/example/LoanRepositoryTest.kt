@@ -1,9 +1,11 @@
 package com.example
 
+import com.example.data.backup.LoanBackupManager
 import com.example.data.local.InstallmentEntity
 import com.example.data.local.LoanDao
 import com.example.data.local.LoanEntity
 import com.example.data.local.LoanWithInstallments
+import com.example.data.local.ProfileEntity
 import com.example.data.repository.LoanRepository
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -17,10 +19,29 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 private class FakeLoanDao : LoanDao {
+    private val profiles = MutableStateFlow<List<ProfileEntity>>(emptyList())
     private val loans = MutableStateFlow<List<LoanEntity>>(emptyList())
     private val installments = MutableStateFlow<List<InstallmentEntity>>(emptyList())
     private var nextLoanId = 1L
     private var nextInstallmentId = 1L
+
+    override fun getAllProfiles(): Flow<List<ProfileEntity>> = profiles
+
+    override suspend fun getAllProfilesOnce(): List<ProfileEntity> = profiles.value
+
+    override suspend fun insertProfilesIgnore(profiles: List<ProfileEntity>) {
+        val current = this.profiles.value.toMutableList()
+        profiles.forEach { candidate ->
+            if (current.none { it.id == candidate.id }) {
+                current.add(candidate)
+            }
+        }
+        this.profiles.value = current.sortedBy { it.id }
+    }
+
+    override suspend fun updateProfileName(id: Long, name: String) {
+        profiles.value = profiles.value.map { if (it.id == id) it.copy(name = name) else it }
+    }
 
     override fun getAllLoansWithInstallments(): Flow<List<LoanWithInstallments>> =
         combine(loans, installments) { l, i ->
@@ -92,7 +113,8 @@ class LoanRepositoryTest {
                 emiAmount = 4000.0,
                 dueDay = 5,
                 totalInstallments = 3,
-                isCustomSchedule = true
+                isCustomSchedule = true,
+                profileId = LoanEntity.DEFAULT_PROFILE_1_ID
             ),
             installments = listOf(
                 InstallmentEntity(loanId = 0, installmentNumber = 1, dueDate = "2026-12-05", amount = 4000.0, isPaid = false),
@@ -126,6 +148,43 @@ class LoanRepositoryTest {
         val afterUndo = repo.allLoansWithInstallments.first().single { it.loan.id == loanId }
         assertEquals(0, afterUndo.loan.paidInstallments)
         assertFalse(afterUndo.sortedInstallments[0].isPaid)
+    }
+
+    @Test
+    fun profiles_seedRenameAndMoveLoanBetweenProfilesWorkProperly() = runTest {
+        val repo = LoanRepository(FakeLoanDao())
+        repo.ensureDefaultProfiles()
+        assertEquals(listOf("Profile 1", "Profile 2"), repo.getAllProfilesSnapshot().map { it.name })
+
+        repo.renameProfile(LoanEntity.DEFAULT_PROFILE_1_ID, "Personal")
+        repo.renameProfile(LoanEntity.DEFAULT_PROFILE_2_ID, "Business")
+        assertEquals(listOf("Personal", "Business"), repo.getAllProfilesSnapshot().map { it.name })
+
+        val loanId = repo.addLoanWithInstallments(
+            loan = LoanEntity(
+                name = "Shop Printer",
+                emiAmount = 6000.0,
+                dueDay = 10,
+                totalInstallments = 2,
+                profileId = LoanEntity.DEFAULT_PROFILE_1_ID
+            ),
+            installments = emptyList()
+        )
+        val created = repo.getAllLoansSnapshot().single { it.loan.id == loanId }
+        assertEquals(LoanEntity.DEFAULT_PROFILE_1_ID, created.loan.profileId)
+
+        // Move loan to Business profile (id = 2)
+        repo.updateLoanWithInstallments(
+            loan = created.loan.copy(profileId = LoanEntity.DEFAULT_PROFILE_2_ID),
+            installments = created.sortedInstallments
+        )
+        val moved = repo.getAllLoansSnapshot().single { it.loan.id == loanId }
+        assertEquals(LoanEntity.DEFAULT_PROFILE_2_ID, moved.loan.profileId)
+
+        // Verify CSV export/import preserves profileId without requiring Android org.json stubs
+        val csv = LoanBackupManager.exportToCsv(listOf(moved))
+        val parsed = LoanBackupManager.parseBackupWithProfiles(csv).getOrThrow()
+        assertEquals(LoanEntity.DEFAULT_PROFILE_2_ID, parsed.loans.single().first.profileId)
     }
 
     @Test

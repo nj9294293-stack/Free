@@ -44,6 +44,7 @@ data class DraftInstallment(
  */
 data class LoanUiItem(
     val entity: LoanEntity,
+    val profileName: String = "Profile 1",
     val installments: List<InstallmentEntity>,
     val status: LoanMonthStatus,
     val isCompleted: Boolean,
@@ -100,6 +101,8 @@ data class MonthlySummary(
 data class ScheduledInstallmentEntry(
     val loanId: Long,
     val loanName: String,
+    val profileId: Long = LoanEntity.DEFAULT_PROFILE_1_ID,
+    val profileName: String = "Profile 1",
     val isCustomSchedule: Boolean,
     val installment: InstallmentEntity
 )
@@ -187,7 +190,11 @@ object LoanCalculator {
         )
     }
 
-    fun toUiItem(record: LoanWithInstallments, currentYearMonth: String): LoanUiItem {
+    fun toUiItem(
+        record: LoanWithInstallments,
+        currentYearMonth: String,
+        profileName: String = "Profile 1"
+    ): LoanUiItem {
         val loan = record.loan
         val installments = resolveInstallments(record)
         val totalCount = installments.size.coerceAtLeast(1)
@@ -231,6 +238,7 @@ object LoanCalculator {
 
         return LoanUiItem(
             entity = loan,
+            profileName = profileName,
             installments = installments,
             status = status,
             isCompleted = isCompleted,
@@ -336,6 +344,8 @@ object LoanCalculator {
                     ScheduledInstallmentEntry(
                         loanId = item.entity.id,
                         loanName = item.entity.name,
+                        profileId = item.entity.profileId,
+                        profileName = item.profileName,
                         isCustomSchedule = item.entity.isCustomSchedule,
                         installment = inst
                     )
@@ -362,6 +372,8 @@ object LoanCalculator {
                     ym to ScheduledInstallmentEntry(
                         loanId = item.entity.id,
                         loanName = item.entity.name,
+                        profileId = item.entity.profileId,
+                        profileName = item.profileName,
                         isCustomSchedule = item.entity.isCustomSchedule,
                         installment = inst
                     )

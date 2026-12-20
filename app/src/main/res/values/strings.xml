@@ -153,4 +153,16 @@
     <string name="forecast_status_pending">Pending</string>
     <string name="forecast_view_month">Open in Dashboard</string>
     <string name="forecast_total_payable_label">Total Payable</string>
+
+    <!-- Multi-Profile Support -->
+    <string name="profile_all">All</string>
+    <string name="profile_select_label">Profile *</string>
+    <string name="cd_rename_profiles">Rename profiles</string>
+    <string name="rename_profiles_title">Rename Profiles</string>
+    <string name="rename_profiles_subtitle">Customize names (e.g., Personal &amp; Business, or family members).</string>
+    <string name="rename_profile_1_label">First Profile Name</string>
+    <string name="rename_profile_2_label">Second Profile Name</string>
+    <string name="rename_profiles_save">Save Names</string>
+    <string name="error_profile_name_required">Enter a name for both profiles</string>
+    <string name="snackbar_profiles_renamed">Profile names updated</string>
 </resources>

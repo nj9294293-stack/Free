@@ -10,10 +10,27 @@ import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
 /**
- * Data Access Object for reactive and transactional Loan & Installment operations in Room.
+ * Data Access Object for reactive and transactional Profile, Loan, and Installment
+ * operations in Room.
  */
 @Dao
 interface LoanDao {
+
+    // --- Profiles ---
+
+    @Query("SELECT * FROM profiles ORDER BY id ASC")
+    fun getAllProfiles(): Flow<List<ProfileEntity>>
+
+    @Query("SELECT * FROM profiles ORDER BY id ASC")
+    suspend fun getAllProfilesOnce(): List<ProfileEntity>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertProfilesIgnore(profiles: List<ProfileEntity>)
+
+    @Query("UPDATE profiles SET name = :name WHERE id = :id")
+    suspend fun updateProfileName(id: Long, name: String)
+
+    // --- Loans & Installments ---
 
     @Transaction
     @Query("SELECT * FROM loans ORDER BY dueDay ASC, createdAt DESC")

@@ -8,13 +8,34 @@ import androidx.room.PrimaryKey
 import androidx.room.Relation
 
 /**
+ * Room Entity representing a user profile (e.g., "Profile 1" / "Personal",
+ * "Profile 2" / "Business").
+ */
+@Entity(tableName = "profiles")
+data class ProfileEntity(
+    @PrimaryKey
+    val id: Long,
+    val name: String
+)
+
+/**
  * Room Entity representing a Loan / EMI parent record stored locally on the device.
  *
- * Each loan owns a list of [InstallmentEntity] rows that define either a Fixed
- * monthly schedule (all rows share the same amount) or a Custom / Variable schedule
- * (each month can have a distinct amount and due date).
+ * Linked to a [ProfileEntity] via [profileId] and owning a list of [InstallmentEntity]
+ * rows that define either a Fixed or Custom / Variable monthly schedule.
  */
-@Entity(tableName = "loans")
+@Entity(
+    tableName = "loans",
+    foreignKeys = [
+        ForeignKey(
+            entity = ProfileEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["profileId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index(value = ["profileId"])]
+)
 data class LoanEntity(
     @PrimaryKey(autoGenerate = true)
     val id: Long = 0L,
@@ -29,8 +50,14 @@ data class LoanEntity(
     val previousPaidYearMonth: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
-    val isCustomSchedule: Boolean = false
-)
+    val isCustomSchedule: Boolean = false,
+    val profileId: Long = DEFAULT_PROFILE_1_ID
+) {
+    companion object {
+        const val DEFAULT_PROFILE_1_ID = 1L
+        const val DEFAULT_PROFILE_2_ID = 2L
+    }
+}
 
 /**
  * Individual monthly installment linked to a parent [LoanEntity].
